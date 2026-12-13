@@ -809,7 +809,7 @@ function useEncryptionFlow() {
 
   useEffect(() => {
     const ping = window.setInterval(() => {
-      void postToWorker({ cmd: 'pingSW' });
+      void postToWorker({ cmd: 'PING' });
     }, WORKER_PING_MS);
 
     const onMessage = (event: Event) => {

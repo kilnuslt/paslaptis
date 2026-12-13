@@ -1,4 +1,5 @@
 /// <reference lib="WebWorker" />
+
 import sodium, { type StateAddress } from 'libsodium-wrappers-sumo';
 import { after } from './utils';
 import { SALTBYTES, SIGNATURES } from './constants';
@@ -6,7 +7,6 @@ import { Session, SwCommand, Binary, SwReply } from '../types/sw.types';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
 import { deriveFileKey, deriveKeyFromPassword, validateRemotePublicKey } from './crypto';
-import { compareAppPaths } from 'next/dist/shared/lib/router/utils/app-paths';
 
 const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 

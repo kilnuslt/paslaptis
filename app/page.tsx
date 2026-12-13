@@ -2,7 +2,6 @@
 
 import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
-import { Dropzone } from '@/components/ui/dropzone';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useEffect, useState } from 'react';
 
@@ -24,20 +23,24 @@ export default function Home() {
   }, []);
 
   return (
-    <div className="w-3xl">
+    <div>
       <div className="flex flex-col items-center gap-3 mb-10">
         <h1 className="font-semibold text-3xl">paslaptis</h1>
         <h2>File encryption</h2>
       </div>
-      <Tabs defaultValue="account" className="">
-        <TabsList className="">
-          <TabsTrigger value="account">Encryption</TabsTrigger>
-          <TabsTrigger value="password">Decryption</TabsTrigger>
+      <Tabs defaultValue="encrypt">
+        <TabsList className="w-full p-1.25 h-15! border-border border">
+          <TabsTrigger value="encrypt" className="h-full text-lg font-normal border-0">
+            Encryption
+          </TabsTrigger>
+          <TabsTrigger value="decrypt" className="h-full text-lg font-normal border-0">
+            Decryption
+          </TabsTrigger>
         </TabsList>
-        <TabsContent value="account">
+        <TabsContent value="encrypt">
           <EncryptionTab />
         </TabsContent>
-        <TabsContent value="password">
+        <TabsContent value="decrypt">
           <DecryptionTab />
         </TabsContent>
       </Tabs>

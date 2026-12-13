@@ -36,7 +36,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
           disableTransitionOnChange
         >
           <Header />
-          <main className="max-w-3xl px-5">{children}</main>
+          <main className="max-w-3xl w-full px-5">{children}</main>
           <Footer />
         </ThemeProvider>
       </body>
