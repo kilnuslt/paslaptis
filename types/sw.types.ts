@@ -1,22 +1,20 @@
-import { type StateAddress } from 'libsodium-wrappers';
+import { type StateAddress } from 'libsodium-wrappers-sumo';
 
 export type Binary = ArrayBuffer | Uint8Array;
 
 type MessageCmd =
   | 'prepareFileNameEnc'
   | 'prepareFileNameDec'
-  | 'requestEncryption'
-  | 'requestEncKeyPair'
-  | 'asymmetricEncryptFirstChunk'
-  | 'encryptFirstChunk'
-  | 'encryptRestOfChunks'
   | 'checkFile'
   | 'requestTestDecryption'
   | 'requestDecKeyPair'
   | 'requestDecryption'
   | 'decryptFirstChunk'
   | 'decryptRestOfChunks'
-  | 'pingSW';
+  | 'PING'
+  | 'INIT_ASYMMETRIC_ENCRYPTION'
+  | 'INIT_SYMMETRIC_ENCRYPTION'
+  | 'PROCEED_ENCRYPTION';
 
 interface BaseMessage {
   cmd: MessageCmd;
@@ -32,32 +30,8 @@ interface PrepareFileNameDecCommand extends BaseMessage {
   fileName: string;
 }
 
-interface RequestEncryptionCommand extends BaseMessage {
-  cmd: 'requestEncryption';
-  password: string;
-}
-
-interface RequestEncKeyPairCommand extends BaseMessage {
-  cmd: 'requestEncKeyPair';
-  privateKey: string;
-  publicKey: string;
-  mode: string;
-}
-
-interface AsymmetricEncryptFirstChunkCommand extends BaseMessage {
-  cmd: 'asymmetricEncryptFirstChunk';
-  chunk: Binary;
-  last: boolean;
-}
-
-interface EncryptFirstChunkCommand extends BaseMessage {
-  cmd: 'encryptFirstChunk';
-  chunk: Binary;
-  last: boolean;
-}
-
-interface EncryptRestOfChunksCommand extends BaseMessage {
-  cmd: 'encryptRestOfChunks';
+interface ProceedEncryptionCommand extends BaseMessage {
+  cmd: 'PROCEED_ENCRYPTION';
   chunk: Binary;
   last: boolean;
 }
@@ -106,37 +80,51 @@ interface DecryptRestOfChunksCommand extends BaseMessage {
   last: boolean;
 }
 
-interface PingSwCommand extends BaseMessage {
-  cmd: 'pingSW';
+interface PingCommand extends BaseMessage {
+  cmd: 'PING';
 }
 
-export type WorkerCommand =
+interface InitAsymmetricEncryptionCmd extends BaseMessage {
+  cmd: 'INIT_ASYMMETRIC_ENCRYPTION';
+  remotePublicKey: string;
+  chunk: Binary;
+  last: boolean;
+}
+
+interface InitSymmetricEncryptionCmd extends BaseMessage {
+  cmd: 'INIT_SYMMETRIC_ENCRYPTION';
+  password: string;
+  chunk: Binary;
+  last: boolean;
+}
+
+export type SwCommand =
+  | PingCommand
+  | InitAsymmetricEncryptionCmd
+  | InitSymmetricEncryptionCmd
+  | ProceedEncryptionCommand
   | PrepareFileNameEncCommand
   | PrepareFileNameDecCommand
-  | RequestEncryptionCommand
-  | RequestEncKeyPairCommand
-  | AsymmetricEncryptFirstChunkCommand
-  | EncryptFirstChunkCommand
-  | EncryptRestOfChunksCommand
   | CheckFileCommand
   | RequestTestDecryptionCommand
   | RequestDecKeyPairCommand
   | RequestDecryptionCommand
   | DecryptFirstChunkCommand
-  | DecryptRestOfChunksCommand
-  | PingSwCommand;
+  | DecryptRestOfChunksCommand;
 
-export type Reply =
+export type SwReply =
+  | 'INVALID_REMOTE_PUBLIC_KEY'
   | 'filePreparedEnc'
   | 'filePreparedDec'
   | 'wrongKeyPair'
-  | 'wrongPrivateKey'
+  | 'wrongSecretKey'
   | 'wrongPublicKey'
   | 'goodKeyPair'
   | 'keyPairReady'
   | 'wrongKeyInput'
-  | 'encryptionFinished'
-  | 'continueEncryption'
+  | 'ENCRYPTION_FINISHED'
+  | 'ENCRYPTION_CONTINUE'
+  | 'streamReady'
   | 'keysGenerated'
   | 'secretKeyEncryption'
   | 'publicKeyEncryption'
@@ -154,21 +142,8 @@ export type Reply =
   | 'decryptionFinished'
   | 'continueDecryption';
 
-export type KeyReplies = {
-  pair: Reply;
-  privateKey: Reply;
-  publicKey: Reply;
-};
-
 export type Session = {
   controller?: ReadableStreamDefaultController<Uint8Array>;
   fileName?: string;
-  key?: Uint8Array;
   state?: StateAddress;
-  header?: Uint8Array;
-  salt?: Uint8Array;
-  encRx?: Uint8Array;
-  encTx?: Uint8Array;
-  decRx?: Uint8Array;
-  decTx?: Uint8Array;
 };

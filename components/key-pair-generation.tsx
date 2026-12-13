@@ -32,8 +32,8 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { generateAsymmetricKeys } from '@/lib/utils';
 import { cn } from '@/lib/utils';
+import { generateAsymmetricKeys } from '@/lib/crypto';
 
 const copy = {
   generateNow: 'Generate now',
@@ -218,9 +218,8 @@ export function KeyPairGeneration({ opened = false }: KeyPairGenerationProps) {
     setError(null);
 
     try {
-      const generated = await generateAsymmetricKeys();
+      const generated = generateAsymmetricKeys();
       setPublicKey(generated.publicKey);
-      setPrivateKey(generated.privateKey);
       setShowPrivateKey(false);
     } catch (generationError) {
       setError(keyErrorMessage(generationError));

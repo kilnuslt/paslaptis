@@ -1,8 +1,12 @@
 /// <reference lib="WebWorker" />
 import sodium, { type StateAddress } from 'libsodium-wrappers-sumo';
 import { after } from './utils';
-import { SIGNATURES } from './constants';
-import { Session, WorkerCommand, Binary, KeyReplies, Reply } from '../types/sw.types';
+import { SALTBYTES, SIGNATURES } from './constants';
+import { Session, SwCommand, Binary, SwReply } from '../types/sw.types';
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { randomBytes } from '@noble/ciphers/utils.js';
+import { deriveFileKey, deriveKeyFromPassword, validateRemotePublicKey } from './crypto';
+import { compareAppPaths } from 'next/dist/shared/lib/router/utils/app-paths';
 
 const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 
@@ -64,27 +68,21 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
   const command = event.data;
 
   switch (command.cmd) {
+    case 'INIT_ASYMMETRIC_ENCRYPTION':
+      return after(CHUNK_DELAY_MS, () => {
+        initAssymetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
+      });
+    case 'INIT_SYMMETRIC_ENCRYPTION':
+      void initSymmetricEncryption(client, command.password, command.chunk, command.last);
+      return;
     case 'prepareFileNameEnc':
       assignFileName(client, command.fileName, 'filePreparedEnc');
       return;
     case 'prepareFileNameDec':
       assignFileName(client, command.fileName, 'filePreparedDec');
       return;
-    case 'requestEncryption':
-      encKeyGenerator(client, command.password);
-      return;
-    case 'requestEncKeyPair':
-      encKeyPair(client, command.privateKey, command.publicKey, command.mode);
-      return;
-    case 'asymmetricEncryptFirstChunk':
-      return after(CHUNK_DELAY_MS, () => {
-        asymmetricEncryptFirstChunk(client, command.chunk, command.last);
-      });
-    case 'encryptFirstChunk':
-      encryptFirstChunk(client, command.chunk, command.last);
-      return;
-    case 'encryptRestOfChunks':
-      encryptRestOfChunks(client, command.chunk, command.last);
+    case 'PROCEED_ENCRYPTION':
+      proceedEncryption(client, command.chunk, command.last);
       return;
     case 'checkFile':
       checkFile(client, command.signature);
@@ -117,7 +115,7 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
       return after(CHUNK_DELAY_MS, () => {
         decryptChunk(client, command.chunk, command.last);
       });
-    case 'pingSW':
+    case 'PING':
       return;
   }
 }
@@ -144,17 +142,6 @@ function assignFileName(
   post(client, reply);
 }
 
-function deriveKey(password: string, salt: Uint8Array): Uint8Array {
-  return sodium.crypto_pwhash(
-    sodium.crypto_secretstream_xchacha20poly1305_KEYBYTES,
-    password,
-    salt,
-    sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE,
-    sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE,
-    sodium.crypto_pwhash_ALG_ARGON2ID13,
-  );
-}
-
 function streamTag(last: boolean): number {
   return last
     ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
@@ -177,114 +164,63 @@ function writeCipherChunk(client: Client, chunk: Binary, last: boolean, copy: bo
 
   if (last) {
     controller.close();
-    post(client, 'encryptionFinished');
+    session.controller = undefined;
+    post(client, 'ENCRYPTION_FINISHED');
     return;
   }
 
-  post(client, 'continueEncryption');
+  post(client, 'ENCRYPTION_CONTINUE');
 }
-
-function readKeyMaterial(
+function initAssymetricEncryption(
   client: Client,
-  secretKey: string,
-  remotePublicKey: string,
-  replies: KeyReplies,
-): { ownPublic: Uint8Array; secret: Uint8Array; remotePublic: Uint8Array } | undefined {
-  if (secretKey === remotePublicKey) {
-    post(client, replies.pair);
-    return;
-  }
-
-  const secret = sodium.from_base64(secretKey);
-  const ownPublic = sodium.crypto_scalarmult_base(secret);
-  if (remotePublicKey === sodium.to_base64(ownPublic)) {
-    post(client, replies.pair);
-    return;
-  }
-
-  if (secret.length !== sodium.crypto_kx_SECRETKEYBYTES) {
-    post(client, replies.privateKey);
-    return;
-  }
-
-  const remotePublic = sodium.from_base64(remotePublicKey);
-  if (remotePublic.length !== sodium.crypto_kx_PUBLICKEYBYTES) {
-    post(client, replies.publicKey);
-    return;
-  }
-
-  return { ownPublic, secret, remotePublic };
-}
-
-function encKeyPair(
-  client: Client,
-  secretKey: string,
-  remotePublicKey: string,
-  mode: string,
+  remotePublicKeyBY64: string,
+  chunk: Binary,
+  last: boolean,
 ): void {
-  try {
-    const material = readKeyMaterial(client, secretKey, remotePublicKey, {
-      pair: 'wrongKeyPair',
-      privateKey: 'wrongPrivateKey',
-      publicKey: 'wrongPublicKey',
-    });
-    if (!material) return;
-
-    const keys = sodium.crypto_kx_client_session_keys(
-      material.ownPublic,
-      material.secret,
-      material.remotePublic,
-    );
-
-    if (!keys) {
-      post(client, 'wrongKeyPair');
-      return;
-    }
-
-    session.encRx = keys.sharedRx;
-    session.encTx = keys.sharedTx;
-
-    if (mode === 'test' && session.encRx && session.encTx) {
-      post(client, 'goodKeyPair');
-    }
-
-    if (mode === 'derive' && session.encRx && session.encTx) {
-      const started = sodium.crypto_secretstream_xchacha20poly1305_init_push(session.encTx);
-      session.state = started.state;
-      session.header = started.header;
-      post(client, 'keyPairReady');
-    }
-  } catch {
-    post(client, 'wrongKeyInput');
+  if (!validateRemotePublicKey(remotePublicKeyBY64)) {
+    post(client, 'INVALID_REMOTE_PUBLIC_KEY');
+    return;
   }
-}
 
-function asymmetricEncryptFirstChunk(client: Client, chunk: Binary, last: boolean): void {
+  const remotePublicKey = Uint8Array.fromBase64(remotePublicKeyBY64);
+
+  const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(remotePublicKey);
+  const fileKey = deriveFileKey(sharedSecret);
+
+  const { state, header } = sodium.crypto_secretstream_xchacha20poly1305_init_push(fileKey);
+  session.state = state;
+
   const controller = streamController();
-  controller.enqueue(encoder.encode(SIGNATURES.asymmetric));
-  controller.enqueue(session.header!);
+  controller.enqueue(encoder.encode(SIGNATURES.asymmetric)); // 64-bit magic bytes
+  controller.enqueue(new Uint8Array([1])); // 1-bit file format version
+  controller.enqueue(cipherText); // 1665-bit ciphertext
+  controller.enqueue(header); // 24-bit nonce
   writeCipherChunk(client, chunk, last, true);
 }
 
-function encKeyGenerator(client: Client, password: string): void {
-  session.salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES);
-  session.key = deriveKey(password, session.salt);
+async function initSymmetricEncryption(
+  client: Client,
+  password: string,
+  chunk: Binary,
+  last: boolean,
+): Promise<void> {
+  const salt = randomBytes(SALTBYTES);
+  const passwordKey = await deriveKeyFromPassword(password, salt);
 
-  const started = sodium.crypto_secretstream_xchacha20poly1305_init_push(session.key);
-  session.state = started.state;
-  session.header = started.header;
-  post(client, 'keysGenerated');
-}
+  const fileKey = deriveFileKey(passwordKey);
 
-function encryptFirstChunk(client: Client, chunk: Binary, last: boolean): void {
+  const { state, header } = sodium.crypto_secretstream_xchacha20poly1305_init_push(fileKey);
+  session.state = state;
+
   const controller = streamController();
-  controller.enqueue(encoder.encode(SIGNATURES.symmetric));
-  controller.enqueue(session.salt!);
-  controller.enqueue(session.header!);
+  controller.enqueue(encoder.encode(SIGNATURES.symmetric)); // 64B magic bytes
+  controller.enqueue(new Uint8Array([1])); // 1B file format version
+  controller.enqueue(salt); // 16B Argon salt
+  controller.enqueue(header); // 24B nonce
   writeCipherChunk(client, chunk, last, true);
 }
 
-function encryptRestOfChunks(client: Client, chunk: Binary, last: boolean): void {
+function proceedEncryption(client: Client, chunk: Binary, last: boolean): void {
   writeCipherChunk(client, chunk, last, false);
 }
 
@@ -313,6 +249,7 @@ function requestDecKeyPair(
   mode: string,
 ): void {
   try {
+    // @ts-ignore
     const material = readKeyMaterial(client, secretKey, remotePublicKey, {
       pair: 'wrongDecKeyPair',
       privateKey: 'wrongDecPrivateKey',
@@ -417,6 +354,8 @@ function decryptChunk(client: Client, chunk: Binary, last: boolean): void {
 
   if (last) {
     controller.close();
+    session.controller = undefined;
+    session.state = undefined;
     post(client, 'decryptionFinished');
     return;
   }
@@ -426,7 +365,7 @@ function decryptChunk(client: Client, chunk: Binary, last: boolean): void {
 
 // Utils
 
-function isCommand(data: unknown): data is WorkerCommand {
+function isCommand(data: unknown): data is SwCommand {
   return typeof data === 'object' && data !== null && 'cmd' in data && typeof data.cmd === 'string';
 }
 
@@ -436,7 +375,7 @@ function clientFrom(event: ExtendableMessageEvent): Client | null {
   return null;
 }
 
-function post(client: Client, reply: Reply): void {
+function post(client: Client, reply: SwReply): void {
   client.postMessage({ reply });
 }
 

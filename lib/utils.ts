@@ -1,5 +1,3 @@
-import sodium from 'libsodium-wrappers-sumo';
-
 export { cn } from 'cn';
 
 export function after(ms: number, work: () => void): Promise<void> {
@@ -15,24 +13,9 @@ export function after(ms: number, work: () => void): Promise<void> {
   });
 }
 
-export const generateAsymmetricKeys = async () => {
-  await sodium.ready;
-
-  const keyPair = sodium.crypto_kx_keypair();
-  let keys = {
-    publicKey: sodium.to_base64(keyPair.publicKey),
-    privateKey: sodium.to_base64(keyPair.privateKey),
-  };
-
-  return keys;
-};
-
-export const computePublicKey = async (privateKey: string) => {
-  await sodium.ready;
-
-  let key = sodium.crypto_scalarmult_base(sodium.from_base64(privateKey));
-  return sodium.to_base64(key);
-};
+export function toBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
+  return new Uint8Array(data);
+}
 
 export function startFileDownload(
   data: any,
