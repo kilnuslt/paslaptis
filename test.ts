@@ -7,4 +7,4 @@
 
 const hasher = Bun.CryptoHasher.hash('sha256', 'paslaptis-asymmetric');
 
-console.log(hasher.toHex());
+console.log(hasher.byteLength);

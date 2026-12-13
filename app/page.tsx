@@ -1,5 +1,6 @@
 'use client';
 
+import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
 import { Dropzone } from '@/components/ui/dropzone';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -30,13 +31,15 @@ export default function Home() {
       </div>
       <Tabs defaultValue="account" className="">
         <TabsList className="">
-          <TabsTrigger value="account">Account</TabsTrigger>
-          <TabsTrigger value="password">Password</TabsTrigger>
+          <TabsTrigger value="account">Encryption</TabsTrigger>
+          <TabsTrigger value="password">Decryption</TabsTrigger>
         </TabsList>
         <TabsContent value="account">
           <EncryptionTab />
         </TabsContent>
-        <TabsContent value="password">Change your password here.</TabsContent>
+        <TabsContent value="password">
+          <DecryptionTab />
+        </TabsContent>
       </Tabs>
       <div className="mt-8"></div>
     </div>

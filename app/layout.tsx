@@ -4,6 +4,7 @@ import './globals.css';
 import { cn } from '@/lib/utils';
 import { ThemeProvider } from '@/components/theme-provider';
 import Header from '@/components/header';
+import Footer from '@/components/footer';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -36,6 +37,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
         >
           <Header />
           <main className="max-w-3xl px-5">{children}</main>
+          <Footer />
         </ThemeProvider>
       </body>
     </html>

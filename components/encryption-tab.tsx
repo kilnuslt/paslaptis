@@ -40,7 +40,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { KeyPairGeneration } from '@/components/key-pair-generation';
 import { CHUNK_SIZE } from '@/lib/constants';
-import { cn } from '@/lib/utils';
+import { cn, computePublicKey } from '@/lib/utils';
 import type { WorkerCommand } from '@/types/sw.types';
 
 const MIN_PASSWORD_LENGTH = 12;
@@ -208,12 +208,6 @@ async function generatePassword() {
     password += PASSWORD_ALPHABET[value % PASSWORD_ALPHABET.length] ?? '';
   }
   return password;
-}
-
-async function computePublicKey(privateKey: string) {
-  const { default: sodium } = await import('libsodium-wrappers');
-  await sodium.ready;
-  return sodium.to_base64(sodium.crypto_scalarmult_base(sodium.from_base64(privateKey)));
 }
 
 function dedupeFiles(list: File[]) {

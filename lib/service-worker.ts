@@ -1,5 +1,5 @@
 /// <reference lib="WebWorker" />
-import sodium, { type StateAddress } from 'libsodium-wrappers';
+import sodium, { type StateAddress } from 'libsodium-wrappers-sumo';
 import { after } from './utils';
 import { SIGNATURES } from './constants';
 import { Session, WorkerCommand, Binary, KeyReplies, Reply } from '../types/sw.types';
