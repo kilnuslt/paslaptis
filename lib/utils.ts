@@ -9,6 +9,10 @@ export function after(ms: number, work: () => void | Promise<void>): Promise<voi
 }
 
 export function toBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
   return new Uint8Array(data);
 }
 

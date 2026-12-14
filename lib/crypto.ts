@@ -51,7 +51,11 @@ export function validateRemotePublicKey(publicKeyB64: string) {
 export function validateSecretKey(secretKeyB64: string) {
   try {
     const secretKey = Uint8Array.fromBase64(secretKeyB64.trim());
-    return secretKey.length === ml_kem1024_p384.lengths.secretKey ? secretKey : undefined;
+    if (secretKey.length !== ml_kem1024_p384.lengths.secretKey) {
+      secretKey.fill(0);
+      return undefined;
+    }
+    return secretKey;
   } catch {
     return undefined;
   }

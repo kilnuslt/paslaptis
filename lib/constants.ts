@@ -1,4 +1,6 @@
-export const crypto_secretstream_xchacha20poly1305_ABYTES = 17;
+import { ABYTES, HEADER_BYTES } from './crypto-secretstream';
+
+export const STREAM_ABYTES = ABYTES;
 export const MAX_FILE_SIZE = 1024 * 1024 * 1024;
 export const CHUNK_SIZE = 64 * 1024 * 1024;
 export const SALTBYTES = 16;
@@ -10,7 +12,7 @@ export const SIGNATURES = {
 export const SIGNATURE_BYTES = 64;
 export const FILE_FORMAT_VERSION = 1;
 export const FILE_PREFIX_BYTES = SIGNATURE_BYTES + 1;
-export const STREAM_HEADER_BYTES = 24;
+export const STREAM_HEADER_BYTES = HEADER_BYTES;
 export const KEM_CIPHERTEXT_BYTES = 1665;
 export const SYMMETRIC_FILE_HEADER_BYTES = FILE_PREFIX_BYTES + SALTBYTES + STREAM_HEADER_BYTES;
 export const ASYMMETRIC_FILE_HEADER_BYTES =

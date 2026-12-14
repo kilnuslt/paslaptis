@@ -1,6 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
+import { sha384 } from '@noble/hashes/sha2.js';
 import { SIGNATURES } from '@/lib/constants';
 import {
   ABYTES,
@@ -15,12 +16,12 @@ import {
   TAG_FINAL,
   TAG_MESSAGE,
   TAG_REKEY,
-  destroy,
-  initPull,
-  initPush,
-  pull,
-  push,
-  rekey,
+  ssDestroy,
+  ssInitPull,
+  ssInitPush,
+  ssPull,
+  ssPush,
+  ssRekey,
   type PullState,
   type PushState,
   type StreamTag,
@@ -84,25 +85,25 @@ describe('crypto-secretstream constants and initialization', () => {
     expect(DEFAULT_REKEY_INTERVAL).toBeLessThanOrEqual(MAX_REKEY_INTERVAL);
   });
 
-  test('rejects invalid keys and headers on initPush and initPull', () => {
+  test('rejects invalid keys and headers on ssInitPush and ssInitPull', () => {
     const validKey = randomBytes(KEY_BYTES);
     const validHeader = randomBytes(HEADER_BYTES);
 
     for (const badLen of [0, 1, 15, 16, 31, 33, 64]) {
       const badKey = randomBytes(badLen);
-      expect(() => initPush(badKey)).toThrow(RangeError);
-      expect(() => initPull(validHeader, badKey)).toThrow(RangeError);
+      expect(() => ssInitPush(badKey)).toThrow(RangeError);
+      expect(() => ssInitPull(validHeader, badKey)).toThrow(RangeError);
     }
 
     for (const badLen of [0, 1, 8, 15, 17, 24, 32]) {
       const badHeader = randomBytes(badLen);
-      expect(() => initPull(badHeader, validKey)).toThrow(RangeError);
+      expect(() => ssInitPull(badHeader, validKey)).toThrow(RangeError);
     }
 
     for (const badType of [null, undefined, 'a'.repeat(32), new Array(32).fill(0), 123, {}]) {
-      expect(() => initPush(badType as unknown as Uint8Array)).toThrow(TypeError);
-      expect(() => initPull(validHeader, badType as unknown as Uint8Array)).toThrow(TypeError);
-      expect(() => initPull(badType as unknown as Uint8Array, validKey)).toThrow(TypeError);
+      expect(() => ssInitPush(badType as unknown as Uint8Array)).toThrow(TypeError);
+      expect(() => ssInitPull(validHeader, badType as unknown as Uint8Array)).toThrow(TypeError);
+      expect(() => ssInitPull(badType as unknown as Uint8Array, validKey)).toThrow(TypeError);
     }
   });
 
@@ -110,30 +111,30 @@ describe('crypto-secretstream constants and initialization', () => {
     const key = randomBytes(KEY_BYTES);
     const header = randomBytes(HEADER_BYTES);
 
-    expect(() => initPush(key, { signature: new Uint8Array(0) })).toThrow(RangeError);
-    expect(() => initPull(header, key, { signature: new Uint8Array(0) })).toThrow(RangeError);
-    expect(() => initPush(key, { signature: 'sig' as unknown as Uint8Array })).toThrow(TypeError);
-    expect(() => initPush(key, { signature: null as unknown as Uint8Array })).toThrow(TypeError);
+    expect(() => ssInitPush(key, { signature: new Uint8Array(0) })).toThrow(RangeError);
+    expect(() => ssInitPull(header, key, { signature: new Uint8Array(0) })).toThrow(RangeError);
+    expect(() => ssInitPush(key, { signature: 'sig' as unknown as Uint8Array })).toThrow(TypeError);
+    expect(() => ssInitPush(key, { signature: null as unknown as Uint8Array })).toThrow(TypeError);
 
     for (const badInterval of [-10n, -1n, 0n, MAX_REKEY_INTERVAL + 1n, 1n << 64n]) {
-      expect(() => initPush(key, { rekeyInterval: badInterval })).toThrow(RangeError);
-      expect(() => initPull(header, key, { rekeyInterval: badInterval })).toThrow(RangeError);
+      expect(() => ssInitPush(key, { rekeyInterval: badInterval })).toThrow(RangeError);
+      expect(() => ssInitPull(header, key, { rekeyInterval: badInterval })).toThrow(RangeError);
     }
 
     for (const badType of [10, '10', null, Number.NaN]) {
-      expect(() => initPush(key, { rekeyInterval: badType as unknown as bigint })).toThrow(
+      expect(() => ssInitPush(key, { rekeyInterval: badType as unknown as bigint })).toThrow(
         TypeError,
       );
     }
 
-    expect(() => initPush(key, { rekeyInterval: 1n })).not.toThrow();
-    expect(() => initPush(key, { rekeyInterval: MAX_REKEY_INTERVAL })).not.toThrow();
+    expect(() => ssInitPush(key, { rekeyInterval: 1n })).not.toThrow();
+    expect(() => ssInitPush(key, { rekeyInterval: MAX_REKEY_INTERVAL })).not.toThrow();
   });
 
   test('generates unique random headers and derives stream keys distinct from master key', () => {
     const key = randomBytes(KEY_BYTES);
-    const a = initPush(key);
-    const b = initPush(key);
+    const a = ssInitPush(key);
+    const b = ssInitPush(key);
 
     expect(a.header.byteLength).toBe(HEADER_BYTES);
     expect(b.header.byteLength).toBe(HEADER_BYTES);
@@ -144,7 +145,7 @@ describe('crypto-secretstream constants and initialization', () => {
     expect(a.state.noncePrefix).not.toEqual(b.state.noncePrefix);
 
     const msg = encoder.encode('identical plaintext');
-    expect(push(a.state, msg, TAG_FINAL)).not.toEqual(push(b.state, msg, TAG_FINAL));
+    expect(ssPush(a.state, msg, TAG_FINAL)).not.toEqual(ssPush(b.state, msg, TAG_FINAL));
   });
 
   test('clones key, header, and signature so caller mutation or zeroization does not corrupt state', () => {
@@ -153,14 +154,14 @@ describe('crypto-secretstream constants and initialization', () => {
     const customSig = encoder.encode(SIGNATURES.symmetric);
     const customSigCopy = customSig.slice();
 
-    const { state: pushState, header } = initPush(key, { signature: customSig });
+    const { state: pushState, header } = ssInitPush(key, { signature: customSig });
     const headerCopy = header.slice();
 
     key.fill(0);
     header.fill(0xff);
     customSig.fill(0x55);
 
-    const pullState = initPull(headerCopy, keyCopy, { signature: customSigCopy });
+    const pullState = ssInitPull(headerCopy, keyCopy, { signature: customSigCopy });
     keyCopy.fill(0);
     headerCopy.fill(0xee);
     customSigCopy.fill(0x44);
@@ -168,11 +169,11 @@ describe('crypto-secretstream constants and initialization', () => {
     const msg1 = encoder.encode('still works after zeroing caller key');
     const msg2 = encoder.encode('final chunk');
 
-    const ct1 = push(pushState, msg1, TAG_MESSAGE);
-    const ct2 = push(pushState, msg2, TAG_FINAL);
+    const ct1 = ssPush(pushState, msg1, TAG_MESSAGE);
+    const ct2 = ssPush(pushState, msg2, TAG_FINAL);
 
-    expect(pull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_MESSAGE });
-    expect(pull(pullState, ct2)).toEqual({ message: msg2, tag: TAG_FINAL });
+    expect(ssPull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct2)).toEqual({ message: msg2, tag: TAG_FINAL });
   });
 
   test('mutating the exported SIGNATURE constant does not corrupt default streams', () => {
@@ -180,16 +181,16 @@ describe('crypto-secretstream constants and initialization', () => {
     try {
       SIGNATURE[0] ^= 0xff;
       const key = randomBytes(KEY_BYTES);
-      const { state: pushState, header } = initPush(key);
-      const pullState = initPull(header, key);
+      const { state: pushState, header } = ssInitPush(key);
+      const pullState = ssInitPull(header, key);
 
       const expectedDefaultSig = encoder.encode('paslaptis-secretstream-v1');
       expect(pushState.signature).toEqual(expectedDefaultSig);
       expect(pullState.signature).toEqual(expectedDefaultSig);
 
       const msg = encoder.encode('isolated default signature');
-      const ct = push(pushState, msg, TAG_FINAL);
-      expect(pull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
+      const ct = ssPush(pushState, msg, TAG_FINAL);
+      expect(ssPull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
     } finally {
       SIGNATURE[0] = originalByte0;
     }
@@ -199,8 +200,8 @@ describe('crypto-secretstream constants and initialization', () => {
 describe('core stream encryption, decryption, and wire format', () => {
   test('roundtrips single-chunk and multi-chunk streams across diverse sizes including empty payloads', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const payloads = [
       new Uint8Array(0),
@@ -221,13 +222,13 @@ describe('core stream encryption, decryption, and wire format', () => {
 
     const ciphertexts = payloads.map((msg, idx) => {
       const tag: StreamTag = idx === payloads.length - 1 ? TAG_FINAL : TAG_MESSAGE;
-      const ct = push(pushState, msg, tag);
+      const ct = ssPush(pushState, msg, tag);
       expect(ct.byteLength).toBe(msg.byteLength + ABYTES);
       return ct;
     });
 
     for (let i = 0; i < payloads.length; i++) {
-      const res = pull(pullState, ciphertexts[i]);
+      const res = ssPull(pullState, ciphertexts[i]);
       expect(res).not.toBeNull();
       expect(res!.message).toEqual(payloads[i]);
       expect(res!.tag).toBe(i === payloads.length - 1 ? TAG_FINAL : TAG_MESSAGE);
@@ -236,34 +237,34 @@ describe('core stream encryption, decryption, and wire format', () => {
     }
   });
 
-  test('defaults push tag to TAG_MESSAGE when omitted', () => {
+  test('defaults ssPush tag to TAG_MESSAGE when omitted', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const msg = encoder.encode('default tag message');
-    const ct = push(pushState, msg);
-    const res = pull(pullState, ct);
+    const ct = ssPush(pushState, msg);
+    const res = ssPull(pullState, ct);
     expect(res).toEqual({ message: msg, tag: TAG_MESSAGE });
   });
 
   test('produces distinct ciphertexts for repeated identical messages in the same stream', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const msg = encoder.encode('repeated identical message');
-    const ct0 = push(pushState, msg, TAG_MESSAGE);
-    const ct1 = push(pushState, msg, TAG_MESSAGE);
-    const ct2 = push(pushState, msg, TAG_FINAL);
+    const ct0 = ssPush(pushState, msg, TAG_MESSAGE);
+    const ct1 = ssPush(pushState, msg, TAG_MESSAGE);
+    const ct2 = ssPush(pushState, msg, TAG_FINAL);
 
     expect(ct0).not.toEqual(ct1);
     expect(ct1).not.toEqual(ct2);
     expect(ct0).not.toEqual(ct2);
 
-    expect(pull(pullState, ct0)).toEqual({ message: msg, tag: TAG_MESSAGE });
-    expect(pull(pullState, ct1)).toEqual({ message: msg, tag: TAG_MESSAGE });
-    expect(pull(pullState, ct2)).toEqual({ message: msg, tag: TAG_FINAL });
+    expect(ssPull(pullState, ct0)).toEqual({ message: msg, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct1)).toEqual({ message: msg, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct2)).toEqual({ message: msg, tag: TAG_FINAL });
   });
 
   test('handles subarray views with non-zero byteOffset and does not mutate caller inputs', () => {
@@ -277,29 +278,29 @@ describe('core stream encryption, decryption, and wire format', () => {
     const msgView = makeSubarray(msgRaw, 13, 4);
     const adView = makeSubarray(adRaw, 6, 8);
 
-    const { state: pushState, header } = initPush(keyView, { signature: sigView });
+    const { state: pushState, header } = ssInitPush(keyView, { signature: sigView });
     const headerView = makeSubarray(header, 9, 5);
-    const pullState = initPull(headerView, keyView, { signature: sigView });
+    const pullState = ssInitPull(headerView, keyView, { signature: sigView });
 
-    const ct = push(pushState, msgView, TAG_FINAL, adView);
+    const ct = ssPush(pushState, msgView, TAG_FINAL, adView);
     const ctView = makeSubarray(ct, 11, 13);
 
     expect(msgView).toEqual(msgRaw);
     expect(adView).toEqual(adRaw);
 
-    const res = pull(pullState, ctView, adView);
+    const res = ssPull(pullState, ctView, adView);
     expect(res).toEqual({ message: msgRaw, tag: TAG_FINAL });
     expect(ctView).toEqual(ct);
   });
 
   test('does not leak the encrypted tag byte inside returned message ArrayBuffer', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const msg = encoder.encode('clean buffer');
-    const ct = push(pushState, msg, TAG_FINAL);
-    const res = pull(pullState, ct);
+    const ct = ssPush(pushState, msg, TAG_FINAL);
+    const res = ssPull(pullState, ct);
     expect(res).not.toBeNull();
     expect(res!.message.byteOffset).toBe(0);
     expect(res!.message.byteLength).toBe(msg.byteLength);
@@ -310,16 +311,16 @@ describe('core stream encryption, decryption, and wire format', () => {
 describe('AAD binding (SIGNATURE + counter + optional additionalData)', () => {
   test('authenticates SIGNATURE + 128-bit counter as XChaCha20-Poly1305 AAD and encrypts tag in payload', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const epochKey = pushState.key.slice();
     const epochNoncePrefix = pushState.noncePrefix.slice();
 
     const msg0 = encoder.encode('chunk zero');
     const msg1 = encoder.encode('chunk one');
-    const ct0 = push(pushState, msg0, TAG_MESSAGE);
-    const ct1 = push(pushState, msg1, TAG_FINAL);
+    const ct0 = ssPush(pushState, msg0, TAG_MESSAGE);
+    const ct1 = ssPush(pushState, msg1, TAG_FINAL);
 
     const nonce0 = buildExpectedNonce(epochNoncePrefix, 0n);
     const aad0 = buildExpectedAad(SIGNATURE, 0n);
@@ -341,8 +342,8 @@ describe('AAD binding (SIGNATURE + counter + optional additionalData)', () => {
     expect(rawPlain1[0]).toBe(TAG_FINAL);
     expect(rawPlain1.subarray(1)).toEqual(msg1);
 
-    expect(pull(pullState, ct0)).toEqual({ message: msg0, tag: TAG_MESSAGE });
-    expect(pull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_FINAL });
+    expect(ssPull(pullState, ct0)).toEqual({ message: msg0, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_FINAL });
   });
 
   test('binds custom SIGNATURE (e.g. symmetric vs asymmetric) and per-chunk additionalData', () => {
@@ -350,17 +351,17 @@ describe('AAD binding (SIGNATURE + counter + optional additionalData)', () => {
     const symSig = encoder.encode(SIGNATURES.symmetric);
     const asymSig = encoder.encode(SIGNATURES.asymmetric);
 
-    const { state: pushState, header } = initPush(key, { signature: symSig });
-    const pullSym = initPull(header, key, { signature: symSig });
-    const pullAsym = initPull(header, key, { signature: asymSig });
-    const pullDefault = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key, { signature: symSig });
+    const pullSym = ssInitPull(header, key, { signature: symSig });
+    const pullAsym = ssInitPull(header, key, { signature: asymSig });
+    const pullDefault = ssInitPull(header, key);
 
     const epochKey = pushState.key.slice();
     const epochNoncePrefix = pushState.noncePrefix.slice();
     const msg = encoder.encode('context-bound payload');
     const ad = encoder.encode('chunk-header-metadata');
 
-    const ct = push(pushState, msg, TAG_MESSAGE, ad);
+    const ct = ssPush(pushState, msg, TAG_MESSAGE, ad);
 
     const directPlain = xchacha20poly1305(
       epochKey,
@@ -370,31 +371,31 @@ describe('AAD binding (SIGNATURE + counter + optional additionalData)', () => {
     expect(directPlain[0]).toBe(TAG_MESSAGE);
     expect(directPlain.subarray(1)).toEqual(msg);
 
-    expect(pull(pullAsym, ct, ad)).toBeNull();
-    expect(pull(pullDefault, ct, ad)).toBeNull();
+    expect(ssPull(pullAsym, ct, ad)).toBeNull();
+    expect(ssPull(pullDefault, ct, ad)).toBeNull();
 
-    expect(pull(pullSym, ct)).toBeNull();
-    expect(pull(pullSym, ct, new Uint8Array(0))).toBeNull();
-    expect(pull(pullSym, ct, flipBit(ad, 0))).toBeNull();
-    expect(pull(pullSym, ct, ad.subarray(0, ad.byteLength - 1))).toBeNull();
+    expect(ssPull(pullSym, ct)).toBeNull();
+    expect(ssPull(pullSym, ct, new Uint8Array(0))).toBeNull();
+    expect(ssPull(pullSym, ct, flipBit(ad, 0))).toBeNull();
+    expect(ssPull(pullSym, ct, ad.subarray(0, ad.byteLength - 1))).toBeNull();
 
-    expect(pull(pullSym, ct, ad)).toEqual({ message: msg, tag: TAG_MESSAGE });
+    expect(ssPull(pullSym, ct, ad)).toEqual({ message: msg, tag: TAG_MESSAGE });
 
-    const ctNoAd = push(pushState, msg, TAG_MESSAGE);
-    expect(pull(pullSym, ctNoAd, encoder.encode('unexpected'))).toBeNull();
-    expect(pull(pullSym, ctNoAd, new Uint8Array(0))).toEqual({ message: msg, tag: TAG_MESSAGE });
+    const ctNoAd = ssPush(pushState, msg, TAG_MESSAGE);
+    expect(ssPull(pullSym, ctNoAd, encoder.encode('unexpected'))).toBeNull();
+    expect(ssPull(pullSym, ctNoAd, new Uint8Array(0))).toEqual({ message: msg, tag: TAG_MESSAGE });
 
-    const ctEmptyAd = push(pushState, msg, TAG_FINAL, new Uint8Array(0));
-    expect(pull(pullSym, ctEmptyAd)).toEqual({ message: msg, tag: TAG_FINAL });
+    const ctEmptyAd = ssPush(pushState, msg, TAG_FINAL, new Uint8Array(0));
+    expect(ssPull(pullSym, ctEmptyAd)).toEqual({ message: msg, tag: TAG_FINAL });
   });
 
   test('rejects mismatched rekeyInterval immediately on chunk 0', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 5n });
-    const pullWrongInterval = initPull(header, key, { rekeyInterval: 6n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 5n });
+    const pullWrongInterval = ssInitPull(header, key, { rekeyInterval: 6n });
 
-    const ct0 = push(pushState, encoder.encode('first chunk'), TAG_MESSAGE);
-    expect(pull(pullWrongInterval, ct0)).toBeNull();
+    const ct0 = ssPush(pushState, encoder.encode('first chunk'), TAG_MESSAGE);
+    expect(ssPull(pullWrongInterval, ct0)).toBeNull();
   });
 });
 
@@ -402,99 +403,99 @@ describe('authentication, tampering, reordering, and error recovery', () => {
   test('fails with wrong key or any single-bit flip in header', () => {
     const key = randomBytes(KEY_BYTES);
     const wrongKey = flipBit(key, 0);
-    const { state: pushState, header } = initPush(key);
-    const ct = push(pushState, encoder.encode('secret'), TAG_FINAL);
+    const { state: pushState, header } = ssInitPush(key);
+    const ct = ssPush(pushState, encoder.encode('secret'), TAG_FINAL);
 
-    expect(pull(initPull(header, wrongKey), ct)).toBeNull();
+    expect(ssPull(ssInitPull(header, wrongKey), ct)).toBeNull();
 
     for (let byteIdx = 0; byteIdx < HEADER_BYTES; byteIdx++) {
       for (const bitMask of [0x01, 0x80]) {
         const badHeader = flipBit(header, byteIdx, bitMask);
-        expect(pull(initPull(badHeader, key), ct)).toBeNull();
+        expect(ssPull(ssInitPull(badHeader, key), ct)).toBeNull();
       }
     }
   });
 
   test('detects flipping every byte position of ciphertext (tag byte, payload, and Poly1305 MAC)', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
+    const { state: pushState, header } = ssInitPush(key);
     const msg = encoder.encode('authenticate every single byte');
-    const ct = push(pushState, msg, TAG_FINAL);
-    const pullState = initPull(header, key);
+    const ct = ssPush(pushState, msg, TAG_FINAL);
+    const pullState = ssInitPull(header, key);
 
     for (let i = 0; i < ct.byteLength; i++) {
       const tampered = flipBit(ct, i);
-      expect(pull(pullState, tampered)).toBeNull();
+      expect(ssPull(pullState, tampered)).toBeNull();
       expect(pullState.counter).toBe(0n);
       expect(pullState.epochCounter).toBe(0n);
       expect(pullState.finalized).toBe(false);
     }
 
-    expect(pull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
+    expect(ssPull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
   });
 
   test('rejects truncated, oversized, empty, and non-Uint8Array ciphertexts without mutating state', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const msg = encoder.encode('valid chunk');
-    const ct = push(pushState, msg, TAG_FINAL);
+    const ct = ssPush(pushState, msg, TAG_FINAL);
 
     for (const shortLen of [0, 1, 8, ABYTES - 1]) {
-      expect(pull(pullState, ct.subarray(0, shortLen))).toBeNull();
+      expect(ssPull(pullState, ct.subarray(0, shortLen))).toBeNull();
     }
-    expect(pull(pullState, ct.subarray(0, ct.byteLength - 1))).toBeNull();
+    expect(ssPull(pullState, ct.subarray(0, ct.byteLength - 1))).toBeNull();
 
     const extended = new Uint8Array(ct.byteLength + 1);
     extended.set(ct, 0);
-    expect(pull(pullState, extended)).toBeNull();
+    expect(ssPull(pullState, extended)).toBeNull();
 
-    expect(pull(pullState, 'not-bytes' as unknown as Uint8Array)).toBeNull();
-    expect(pull(pullState, null as unknown as Uint8Array)).toBeNull();
+    expect(ssPull(pullState, 'not-bytes' as unknown as Uint8Array)).toBeNull();
+    expect(ssPull(pullState, null as unknown as Uint8Array)).toBeNull();
 
     expect(pullState.counter).toBe(0n);
     expect(pullState.finalized).toBe(false);
-    expect(pull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
+    expect(ssPull(pullState, ct)).toEqual({ message: msg, tag: TAG_FINAL });
   });
 
   test('detects chunk reordering, replay, omission, duplication, and cross-stream injection', () => {
     const key = randomBytes(KEY_BYTES);
-    const streamA = initPush(key);
-    const streamB = initPush(key);
+    const streamA = ssInitPush(key);
+    const streamB = ssInitPush(key);
 
     const m0 = encoder.encode('chunk-0');
     const m1 = encoder.encode('chunk-1');
     const m2 = encoder.encode('chunk-2');
 
-    const a0 = push(streamA.state, m0, TAG_MESSAGE);
-    const a1 = push(streamA.state, m1, TAG_MESSAGE);
-    const a2 = push(streamA.state, m2, TAG_FINAL);
-    const b0 = push(streamB.state, m0, TAG_MESSAGE);
+    const a0 = ssPush(streamA.state, m0, TAG_MESSAGE);
+    const a1 = ssPush(streamA.state, m1, TAG_MESSAGE);
+    const a2 = ssPush(streamA.state, m2, TAG_FINAL);
+    const b0 = ssPush(streamB.state, m0, TAG_MESSAGE);
 
-    const pullReorder = initPull(streamA.header, key);
-    expect(pull(pullReorder, a1)).toBeNull();
-    expect(pull(pullReorder, a2)).toBeNull();
-    expect(pull(pullReorder, b0)).toBeNull();
+    const pullReorder = ssInitPull(streamA.header, key);
+    expect(ssPull(pullReorder, a1)).toBeNull();
+    expect(ssPull(pullReorder, a2)).toBeNull();
+    expect(ssPull(pullReorder, b0)).toBeNull();
 
-    expect(pull(pullReorder, a0)).toEqual({ message: m0, tag: TAG_MESSAGE });
+    expect(ssPull(pullReorder, a0)).toEqual({ message: m0, tag: TAG_MESSAGE });
 
-    expect(pull(pullReorder, a0)).toBeNull();
-    expect(pull(pullReorder, a2)).toBeNull();
+    expect(ssPull(pullReorder, a0)).toBeNull();
+    expect(ssPull(pullReorder, a2)).toBeNull();
 
-    expect(pull(pullReorder, a1)).toEqual({ message: m1, tag: TAG_MESSAGE });
-    expect(pull(pullReorder, a2)).toEqual({ message: m2, tag: TAG_FINAL });
+    expect(ssPull(pullReorder, a1)).toEqual({ message: m1, tag: TAG_MESSAGE });
+    expect(ssPull(pullReorder, a2)).toEqual({ message: m2, tag: TAG_FINAL });
   });
 });
 
 describe('tag validation, confidentiality, and single-pass pull security', () => {
-  test('rejects invalid tags on push including values that would silently truncate mod 256', () => {
+  test('rejects invalid tags on ssPush including values that would silently truncate mod 256', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state } = initPush(key);
+    const { state } = ssInitPush(key);
     const msg = encoder.encode('test');
 
     for (const badTag of [-1, 3, 4, 128, 255, 256, 257, 258, 1.5, Number.NaN, Infinity]) {
-      expect(() => push(state, msg, badTag as unknown as StreamTag)).toThrow(RangeError);
+      expect(() => ssPush(state, msg, badTag as unknown as StreamTag)).toThrow(RangeError);
     }
 
     expect(state.counter).toBe(0n);
@@ -504,41 +505,41 @@ describe('tag validation, confidentiality, and single-pass pull security', () =>
 
   test('rejects a peer-forged ciphertext containing an unknown tag byte without advancing state', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const bogusPlain = new Uint8Array([99, 1, 2, 3, 4]);
     const nonce = buildExpectedNonce(pullState.noncePrefix, 0n);
     const aad = buildExpectedAad(pullState.signature, 0n);
     const forgedUnknownTagCt = xchacha20poly1305(pullState.key, nonce, aad).encrypt(bogusPlain);
 
-    expect(pull(pullState, forgedUnknownTagCt)).toBeNull();
+    expect(ssPull(pullState, forgedUnknownTagCt)).toBeNull();
     expect(pullState.counter).toBe(0n);
     expect(pullState.epochCounter).toBe(0n);
     expect(pullState.finalized).toBe(false);
 
     const validMsg = encoder.encode('real chunk');
-    const validCt = push(pushState, validMsg, TAG_FINAL);
-    expect(pull(pullState, validCt)).toEqual({ message: validMsg, tag: TAG_FINAL });
+    const validCt = ssPush(pushState, validMsg, TAG_FINAL);
+    expect(ssPull(pullState, validCt)).toEqual({ message: validMsg, tag: TAG_FINAL });
   });
 
   test('handles all valid tags (TAG_MESSAGE, TAG_REKEY, TAG_FINAL) with identical overhead', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const payload = encoder.encode('same-length payload');
-    const ctMsg = push(pushState, payload, TAG_MESSAGE);
-    const ctRekey = push(pushState, payload, TAG_REKEY);
-    const ctFinal = push(pushState, payload, TAG_FINAL);
+    const ctMsg = ssPush(pushState, payload, TAG_MESSAGE);
+    const ctRekey = ssPush(pushState, payload, TAG_REKEY);
+    const ctFinal = ssPush(pushState, payload, TAG_FINAL);
 
     expect(ctMsg.byteLength).toBe(payload.byteLength + ABYTES);
     expect(ctRekey.byteLength).toBe(payload.byteLength + ABYTES);
     expect(ctFinal.byteLength).toBe(payload.byteLength + ABYTES);
 
-    expect(pull(pullState, ctMsg)).toEqual({ message: payload, tag: TAG_MESSAGE });
-    expect(pull(pullState, ctRekey)).toEqual({ message: payload, tag: TAG_REKEY });
-    expect(pull(pullState, ctFinal)).toEqual({ message: payload, tag: TAG_FINAL });
+    expect(ssPull(pullState, ctMsg)).toEqual({ message: payload, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ctRekey)).toEqual({ message: payload, tag: TAG_REKEY });
+    expect(ssPull(pullState, ctFinal)).toEqual({ message: payload, tag: TAG_FINAL });
   });
 });
 
@@ -546,8 +547,8 @@ describe('automatic rekeying, explicit rekeying, and forward secrecy', () => {
   test('automatically rekeys at exact rekeyInterval boundaries across many epochs', () => {
     const key = randomBytes(KEY_BYTES);
     const rekeyInterval = 3n;
-    const { state: pushState, header } = initPush(key, { rekeyInterval });
-    const pullState = initPull(header, key, { rekeyInterval });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval });
+    const pullState = ssInitPull(header, key, { rekeyInterval });
 
     const seenKeys = new Set<string>([Buffer.from(pushState.key).toString('hex')]);
     const seenPrefixes = new Set<string>([Buffer.from(pushState.noncePrefix).toString('hex')]);
@@ -561,8 +562,8 @@ describe('automatic rekeying, explicit rekeying, and forward secrecy', () => {
       const prevKeyRef = pushState.key;
       const prevPrefixRef = pushState.noncePrefix;
 
-      const ct = push(pushState, msg, tag);
-      const res = pull(pullState, ct);
+      const ct = ssPush(pushState, msg, tag);
+      const res = ssPull(pullState, ct);
       expect(res).toEqual({ message: msg, tag });
 
       const expectedCounter = BigInt(i + 1);
@@ -594,14 +595,14 @@ describe('automatic rekeying, explicit rekeying, and forward secrecy', () => {
 
   test('supports rekeyInterval = 1n (rekey after every single chunk)', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 1n });
-    const pullState = initPull(header, key, { rekeyInterval: 1n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 1n });
+    const pullState = ssInitPull(header, key, { rekeyInterval: 1n });
 
     for (let i = 0; i < 6; i++) {
       const msg = encoder.encode(`per-chunk-rekey-${i}`);
       const tag: StreamTag = i === 5 ? TAG_FINAL : TAG_MESSAGE;
-      const ct = push(pushState, msg, tag);
-      expect(pull(pullState, ct)).toEqual({ message: msg, tag });
+      const ct = ssPush(pushState, msg, tag);
+      expect(ssPull(pullState, ct)).toEqual({ message: msg, tag });
       if (tag !== TAG_FINAL) {
         expect(pushState.epochCounter).toBe(0n);
         expect(pushState.rekeyCount).toBe(BigInt(i + 1));
@@ -611,89 +612,89 @@ describe('automatic rekeying, explicit rekeying, and forward secrecy', () => {
 
   test('supports in-band TAG_REKEY and avoids double-rekey when TAG_REKEY lands on rekeyInterval boundary', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 2n });
-    const pullState = initPull(header, key, { rekeyInterval: 2n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 2n });
+    const pullState = ssInitPull(header, key, { rekeyInterval: 2n });
 
-    const ct0 = push(pushState, encoder.encode('rekey early'), TAG_REKEY);
+    const ct0 = ssPush(pushState, encoder.encode('rekey early'), TAG_REKEY);
     expect(pushState.rekeyCount).toBe(1n);
     expect(pushState.epochCounter).toBe(0n);
-    expect(pull(pullState, ct0)).toEqual({
+    expect(ssPull(pullState, ct0)).toEqual({
       message: encoder.encode('rekey early'),
       tag: TAG_REKEY,
     });
     expect(pullState.rekeyCount).toBe(1n);
     expect(pullState.epochCounter).toBe(0n);
 
-    const ct1 = push(pushState, encoder.encode('normal'), TAG_MESSAGE);
-    const ct2 = push(pushState, encoder.encode('rekey on boundary'), TAG_REKEY);
+    const ct1 = ssPush(pushState, encoder.encode('normal'), TAG_MESSAGE);
+    const ct2 = ssPush(pushState, encoder.encode('rekey on boundary'), TAG_REKEY);
     expect(pushState.rekeyCount).toBe(2n);
     expect(pushState.epochCounter).toBe(0n);
 
-    expect(pull(pullState, ct1)).toEqual({ message: encoder.encode('normal'), tag: TAG_MESSAGE });
-    expect(pull(pullState, ct2)).toEqual({
+    expect(ssPull(pullState, ct1)).toEqual({ message: encoder.encode('normal'), tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct2)).toEqual({
       message: encoder.encode('rekey on boundary'),
       tag: TAG_REKEY,
     });
     expect(pullState.rekeyCount).toBe(2n);
     expect(pullState.epochCounter).toBe(0n);
 
-    const ct3 = push(pushState, encoder.encode('after boundary'), TAG_FINAL);
-    expect(pull(pullState, ct3)).toEqual({
+    const ct3 = ssPush(pushState, encoder.encode('after boundary'), TAG_FINAL);
+    expect(ssPull(pullState, ct3)).toEqual({
       message: encoder.encode('after boundary'),
       tag: TAG_FINAL,
     });
   });
 
-  test('supports explicit out-of-band rekey() and rejects desynchronized streams (libsodium pattern)', () => {
+  test('supports explicit out-of-band ssRekey() and rejects desynchronized streams (libsodium pattern)', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     const msg0 = encoder.encode('before manual rekey');
-    const ct0 = push(pushState, msg0, TAG_MESSAGE);
-    expect(pull(pullState, ct0)).toEqual({ message: msg0, tag: TAG_MESSAGE });
+    const ct0 = ssPush(pushState, msg0, TAG_MESSAGE);
+    expect(ssPull(pullState, ct0)).toEqual({ message: msg0, tag: TAG_MESSAGE });
 
     const oldPushKeyRef = pushState.key;
-    rekey(pushState);
+    ssRekey(pushState);
     expect(isAllZero(oldPushKeyRef)).toBe(true);
     expect(pushState.rekeyCount).toBe(1n);
     expect(pushState.epochCounter).toBe(0n);
 
     const msg1 = encoder.encode('after manual rekey');
-    const ct1 = push(pushState, msg1, TAG_MESSAGE);
+    const ct1 = ssPush(pushState, msg1, TAG_MESSAGE);
 
-    expect(pull(pullState, ct1)).toBeNull();
+    expect(ssPull(pullState, ct1)).toBeNull();
     expect(pullState.counter).toBe(1n);
 
-    rekey(pullState);
-    expect(pull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_MESSAGE });
+    ssRekey(pullState);
+    expect(ssPull(pullState, ct1)).toEqual({ message: msg1, tag: TAG_MESSAGE });
 
     const keyBeforeDouble = pushState.key.slice();
-    rekey(pushState);
+    ssRekey(pushState);
     const keyAfterFirst = pushState.key.slice();
-    rekey(pushState);
+    ssRekey(pushState);
     const keyAfterSecond = pushState.key.slice();
     expect(keyAfterFirst).not.toEqual(keyBeforeDouble);
     expect(keyAfterSecond).not.toEqual(keyAfterFirst);
     expect(keyAfterSecond).not.toEqual(keyBeforeDouble);
 
-    rekey(pullState);
-    rekey(pullState);
+    ssRekey(pullState);
+    ssRekey(pullState);
 
     const msg2 = encoder.encode('after double manual rekey');
-    const ct2 = push(pushState, msg2, TAG_FINAL);
-    expect(pull(pullState, ct2)).toEqual({ message: msg2, tag: TAG_FINAL });
+    const ct2 = ssPush(pushState, msg2, TAG_FINAL);
+    expect(ssPull(pullState, ct2)).toEqual({ message: msg2, tag: TAG_FINAL });
   });
 
   test('provides forward secrecy: post-rekey state cannot decrypt earlier-epoch ciphertexts', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 2n });
-    const pullState = initPull(header, key, { rekeyInterval: 2n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 2n });
+    const pullState = ssInitPull(header, key, { rekeyInterval: 2n });
 
     const secret0 = encoder.encode('past secret chunk 0');
     const secret1 = encoder.encode('past secret chunk 1');
-    const ct0 = push(pushState, secret0, TAG_MESSAGE);
-    const ct1 = push(pushState, secret1, TAG_MESSAGE);
+    const ct0 = ssPush(pushState, secret0, TAG_MESSAGE);
+    const ct1 = ssPush(pushState, secret1, TAG_MESSAGE);
 
     expect(pushState.rekeyCount).toBe(1n);
 
@@ -713,16 +714,16 @@ describe('automatic rekeying, explicit rekeying, and forward secrecy', () => {
       ).toThrow();
     }
 
-    expect(pull(pullState, ct0)).toEqual({ message: secret0, tag: TAG_MESSAGE });
-    expect(pull(pullState, ct1)).toEqual({ message: secret1, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct0)).toEqual({ message: secret0, tag: TAG_MESSAGE });
+    expect(ssPull(pullState, ct1)).toEqual({ message: secret1, tag: TAG_MESSAGE });
   });
 });
 
 describe('large counters (crossing 2^32, 2^64, and MAX_COUNTER = 2^128 - 1)', () => {
   test('handles global counter crossing 2^32 and 2^64 cleanly without wrapping AAD counter', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 3n });
-    const pullState = initPull(header, key, { rekeyInterval: 3n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 3n });
+    const pullState = ssInitPull(header, key, { rekeyInterval: 3n });
 
     const startCounter = (1n << 64n) - 2n;
     pushState.counter = startCounter;
@@ -738,7 +739,7 @@ describe('large counters (crossing 2^32, 2^64, and MAX_COUNTER = 2^128 - 1)', ()
       const msg = encoder.encode(`high-counter-${i}`);
       msgs.push(msg);
       const tag: StreamTag = i === 4 ? TAG_FINAL : TAG_MESSAGE;
-      cts.push(push(pushState, msg, tag));
+      cts.push(ssPush(pushState, msg, tag));
     }
 
     const counter2Pow64 = 1n << 64n;
@@ -756,7 +757,7 @@ describe('large counters (crossing 2^32, 2^64, and MAX_COUNTER = 2^128 - 1)', ()
     ).toThrow();
 
     for (let i = 0; i < 5; i++) {
-      const res = pull(pullState, cts[i]);
+      const res = ssPull(pullState, cts[i]);
       expect(res).toEqual({ message: msgs[i], tag: i === 4 ? TAG_FINAL : TAG_MESSAGE });
     }
     expect(pullState.counter).toBe(startCounter + 5n);
@@ -764,145 +765,208 @@ describe('large counters (crossing 2^32, 2^64, and MAX_COUNTER = 2^128 - 1)', ()
 
   test('processes final allowed chunk at MAX_COUNTER (2^128 - 1) and refuses further messages without wrapping', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key, { rekeyInterval: 1n });
-    const pullState = initPull(header, key, { rekeyInterval: 1n });
+    const { state: pushState, header } = ssInitPush(key, { rekeyInterval: 1n });
+    const pullState = ssInitPull(header, key, { rekeyInterval: 1n });
 
     pushState.counter = MAX_COUNTER;
     pullState.counter = MAX_COUNTER;
 
     const lastAllowed = encoder.encode('chunk at 2^128 - 1');
 
-    const ct = push(pushState, lastAllowed, TAG_MESSAGE);
+    const ct = ssPush(pushState, lastAllowed, TAG_MESSAGE);
     expect(pushState.finalized).toBe(true);
     expect(isAllZero(pushState.key)).toBe(true);
     expect(isAllZero(pushState.noncePrefix)).toBe(true);
 
-    expect(() => push(pushState, encoder.encode('overflow'), TAG_MESSAGE)).toThrow();
-    expect(() => rekey(pushState)).toThrow();
+    expect(() => ssPush(pushState, encoder.encode('overflow'), TAG_MESSAGE)).toThrow();
+    expect(() => ssRekey(pushState)).toThrow();
 
-    const pulled = pull(pullState, ct);
+    const pulled = ssPull(pullState, ct);
     expect(pulled).toEqual({ message: lastAllowed, tag: TAG_MESSAGE });
     expect(pullState.finalized).toBe(true);
     expect(isAllZero(pullState.key)).toBe(true);
     expect(isAllZero(pullState.noncePrefix)).toBe(true);
 
-    expect(pull(pullState, ct)).toBeNull();
-    expect(() => rekey(pullState)).toThrow();
+    expect(ssPull(pullState, ct)).toBeNull();
+    expect(() => ssRekey(pullState)).toThrow();
   });
 
   test('rejects pushing, pulling, or rekeying if counter is already past MAX_COUNTER', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
     pushState.counter = MAX_COUNTER + 1n;
     pullState.counter = MAX_COUNTER + 1n;
 
-    expect(() => push(pushState, encoder.encode('too far'), TAG_MESSAGE)).toThrow(RangeError);
-    expect(() => rekey(pushState)).toThrow(RangeError);
-    expect(pull(pullState, new Uint8Array(ABYTES))).toBeNull();
+    expect(() => ssPush(pushState, encoder.encode('too far'), TAG_MESSAGE)).toThrow(RangeError);
+    expect(() => ssRekey(pushState)).toThrow(RangeError);
+    expect(ssPull(pullState, new Uint8Array(ABYTES))).toBeNull();
   });
 });
 
-describe('finalization, destroy(), direction enforcement, and corrupted state guards', () => {
-  test('zeroizes key material on TAG_FINAL and rejects any subsequent push, pull, or rekey', () => {
+describe('finalization, ssDestroy(), direction enforcement, and corrupted state guards', () => {
+  test('zeroizes key material on TAG_FINAL and rejects any subsequent ssPush, ssPull, or ssRekey', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
-    const ct = push(pushState, encoder.encode('goodbye'), TAG_FINAL);
+    const ct = ssPush(pushState, encoder.encode('goodbye'), TAG_FINAL);
     expect(pushState.finalized).toBe(true);
     expect(isAllZero(pushState.key)).toBe(true);
     expect(isAllZero(pushState.noncePrefix)).toBe(true);
 
-    expect(() => push(pushState, encoder.encode('after final'), TAG_MESSAGE)).toThrow();
-    expect(() => rekey(pushState)).toThrow();
+    expect(() => ssPush(pushState, encoder.encode('after final'), TAG_MESSAGE)).toThrow();
+    expect(() => ssRekey(pushState)).toThrow();
 
-    expect(pull(pullState, ct)).toEqual({ message: encoder.encode('goodbye'), tag: TAG_FINAL });
+    expect(ssPull(pullState, ct)).toEqual({ message: encoder.encode('goodbye'), tag: TAG_FINAL });
     expect(pullState.finalized).toBe(true);
     expect(isAllZero(pullState.key)).toBe(true);
     expect(isAllZero(pullState.noncePrefix)).toBe(true);
 
-    expect(pull(pullState, ct)).toBeNull();
-    expect(() => rekey(pullState)).toThrow();
+    expect(ssPull(pullState, ct)).toBeNull();
+    expect(() => ssRekey(pullState)).toThrow();
   });
 
-  test('destroy() immediately wipes secrets, finalizes state, and is idempotent', () => {
+  test('ssDestroy() immediately wipes secrets, finalizes state, and is idempotent', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
-    const ct = push(pushState, encoder.encode('in-flight'), TAG_MESSAGE);
+    const ct = ssPush(pushState, encoder.encode('in-flight'), TAG_MESSAGE);
 
-    destroy(pushState);
-    destroy(pushState);
+    ssDestroy(pushState);
+    ssDestroy(pushState);
     expect(pushState.finalized).toBe(true);
     expect(isAllZero(pushState.key)).toBe(true);
     expect(isAllZero(pushState.noncePrefix)).toBe(true);
-    expect(() => push(pushState, encoder.encode('after destroy'), TAG_MESSAGE)).toThrow();
-    expect(() => rekey(pushState)).toThrow();
+    expect(() => ssPush(pushState, encoder.encode('after destroy'), TAG_MESSAGE)).toThrow();
+    expect(() => ssRekey(pushState)).toThrow();
 
-    destroy(pullState);
-    destroy(pullState);
+    ssDestroy(pullState);
+    ssDestroy(pullState);
     expect(pullState.finalized).toBe(true);
     expect(isAllZero(pullState.key)).toBe(true);
     expect(isAllZero(pullState.noncePrefix)).toBe(true);
-    expect(pull(pullState, ct)).toBeNull();
-    expect(() => rekey(pullState)).toThrow();
+    expect(ssPull(pullState, ct)).toBeNull();
+    expect(() => ssRekey(pullState)).toThrow();
   });
 
-  test('enforces stream direction: rejects pullState passed to push() and pushState passed to pull()', () => {
+  test('enforces stream direction: rejects pullState passed to ssPush() and pushState passed to ssPull()', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
-    expect(() => push(pullState as unknown as PushState, encoder.encode('wrong dir'))).toThrow(
+    expect(() => ssPush(pullState as unknown as PushState, encoder.encode('wrong dir'))).toThrow(
       TypeError,
     );
-    expect(() => pull(pushState as unknown as PullState, new Uint8Array(ABYTES))).toThrow(
+    expect(() => ssPull(pushState as unknown as PullState, new Uint8Array(ABYTES))).toThrow(
       TypeError,
     );
   });
 
   test('rejects corrupted or tampered StreamState fields instead of silently wrapping', () => {
     const key = randomBytes(KEY_BYTES);
-    const makePush = () => initPush(key).state;
+    const makePush = () => ssInitPush(key).state;
 
     const negCounter = makePush();
     negCounter.counter = -1n;
-    expect(() => push(negCounter, new Uint8Array(4))).toThrow(RangeError);
+    expect(() => ssPush(negCounter, new Uint8Array(4))).toThrow(RangeError);
 
     const negEpoch = makePush();
     negEpoch.epochCounter = -1n;
-    expect(() => push(negEpoch, new Uint8Array(4))).toThrow(RangeError);
+    expect(() => ssPush(negEpoch, new Uint8Array(4))).toThrow(RangeError);
 
     const overEpoch = makePush();
     overEpoch.epochCounter = overEpoch.rekeyInterval;
-    expect(() => push(overEpoch, new Uint8Array(4))).toThrow(RangeError);
+    expect(() => ssPush(overEpoch, new Uint8Array(4))).toThrow(RangeError);
 
     const badKeyLen = makePush();
     badKeyLen.key = new Uint8Array(16);
-    expect(() => push(badKeyLen, new Uint8Array(4))).toThrow(RangeError);
+    expect(() => ssPush(badKeyLen, new Uint8Array(4))).toThrow(RangeError);
 
     const badPrefixLen = makePush();
     badPrefixLen.noncePrefix = new Uint8Array(8);
-    expect(() => push(badPrefixLen, new Uint8Array(4))).toThrow(RangeError);
+    expect(() => ssPush(badPrefixLen, new Uint8Array(4))).toThrow(RangeError);
 
-    expect(() => push(null as unknown as PushState, new Uint8Array(4))).toThrow(TypeError);
-    expect(() => destroy(null as unknown as PushState)).toThrow(TypeError);
+    expect(() => ssPush(null as unknown as PushState, new Uint8Array(4))).toThrow(TypeError);
+    expect(() => ssDestroy(null as unknown as PushState)).toThrow(TypeError);
   });
 
-  test('rejects non-Uint8Array message or additionalData on push and pull', () => {
+  test('rejects non-Uint8Array message or additionalData on ssPush and ssPull', () => {
     const key = randomBytes(KEY_BYTES);
-    const { state: pushState, header } = initPush(key);
-    const pullState = initPull(header, key);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
 
-    expect(() => push(pushState, 'hello' as unknown as Uint8Array)).toThrow(TypeError);
+    expect(() => ssPush(pushState, 'hello' as unknown as Uint8Array)).toThrow(TypeError);
     expect(() =>
-      push(pushState, encoder.encode('hi'), TAG_MESSAGE, 'aad' as unknown as Uint8Array),
+      ssPush(pushState, encoder.encode('hi'), TAG_MESSAGE, 'aad' as unknown as Uint8Array),
     ).toThrow(TypeError);
 
-    const ct = push(pushState, encoder.encode('hi'), TAG_FINAL);
-    expect(() => pull(pullState, ct, 'aad' as unknown as Uint8Array)).toThrow(TypeError);
+    const ct = ssPush(pushState, encoder.encode('hi'), TAG_FINAL);
+    expect(() => ssPull(pullState, ct, 'aad' as unknown as Uint8Array)).toThrow(TypeError);
+  });
+
+  test('wipes temporary buffers when buildAad or hkdf throws', () => {
+    const key = randomBytes(KEY_BYTES);
+    const { state: pushState, header } = ssInitPush(key);
+    const pullState = ssInitPull(header, key);
+
+    const validCt = ssPush(pushState, encoder.encode('seed'), TAG_MESSAGE);
+
+    // Trigger buildAad failure via an oversized additionalData byteLength.
+    const badAd = new Uint8Array(0);
+    Object.defineProperty(badAd, 'byteLength', { value: Number.MAX_SAFE_INTEGER });
+
+    const origSetBigUint64 = DataView.prototype.setBigUint64;
+    const seenBuffers: Uint8Array[] = [];
+    const dvSpy = spyOn(DataView.prototype, 'setBigUint64').mockImplementation(function (
+      this: DataView,
+      byteOffset: number,
+      value: bigint,
+      littleEndian?: boolean,
+    ) {
+      seenBuffers.push(new Uint8Array(this.buffer, this.byteOffset, this.byteLength));
+      return origSetBigUint64.call(this, byteOffset, value, littleEndian);
+    });
+
+    try {
+      expect(() => ssPush(pushState, encoder.encode('secret'), TAG_MESSAGE, badAd)).toThrow(
+        RangeError,
+      );
+      expect(() => ssPull(pullState, validCt, badAd)).toThrow(RangeError);
+      // No nonce buffer should have been populated and left unwiped.
+      expect(seenBuffers.every((buf) => isAllZero(buf))).toBe(true);
+    } finally {
+      dvSpy.mockRestore();
+    }
+
+    // Trigger hkdf failure during ssRekey() and verify the salt (copy of noncePrefix) is wiped.
+    let capturedSalt: Uint8Array | undefined;
+    const saltSpy = spyOn(DataView.prototype, 'setBigUint64').mockImplementation(function (
+      this: DataView,
+      byteOffset: number,
+      value: bigint,
+      littleEndian?: boolean,
+    ) {
+      if (this.byteLength === HEADER_BYTES + 16 + 8) {
+        capturedSalt = new Uint8Array(this.buffer, this.byteOffset, this.byteLength);
+      }
+      return origSetBigUint64.call(this, byteOffset, value, littleEndian);
+    });
+    const shaSpy = spyOn(sha384, 'create').mockImplementation(() => {
+      throw new Error('injected hkdf failure');
+    });
+
+    try {
+      const prefixBefore = pushState.noncePrefix.slice();
+      expect(() => ssRekey(pushState)).toThrow('injected hkdf failure');
+      expect(capturedSalt).toBeDefined();
+      expect(isAllZero(capturedSalt!)).toBe(true);
+      expect(pushState.noncePrefix).toEqual(prefixBefore);
+    } finally {
+      shaSpy.mockRestore();
+      saltSpy.mockRestore();
+    }
   });
 });

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
-import sodium from 'libsodium-wrappers-sumo';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   FILE_FORMAT_VERSION,
@@ -11,11 +11,23 @@ import {
   SALTBYTES,
   SIGNATURE_BYTES,
   SIGNATURES,
+  STREAM_ABYTES,
   STREAM_HEADER_BYTES,
   SYMMETRIC_FILE_HEADER_BYTES,
-  crypto_secretstream_xchacha20poly1305_ABYTES,
 } from '@/lib/constants';
 import { generateAsymmetricKeys } from '@/lib/crypto';
+import {
+  ABYTES,
+  DEFAULT_REKEY_INTERVAL,
+  HEADER_BYTES,
+  KEY_BYTES,
+  SIGNATURE,
+  TAG_FINAL,
+  TAG_MESSAGE,
+  ssDestroy,
+  ssInitPull,
+  ssPull,
+} from '@/lib/crypto-secretstream';
 import type { SwCommand, SwReply } from '@/types/sw.types';
 
 const ORIGIN = 'https://paslaptis.test';
@@ -253,7 +265,7 @@ function splitCipherChunks(
   const cipherChunks: Uint8Array[] = [];
   let offset = headerLength;
   for (const len of plainChunkLengths) {
-    const cipherLen = len + crypto_secretstream_xchacha20poly1305_ABYTES;
+    const cipherLen = len + STREAM_ABYTES;
     cipherChunks.push(fullBytes.slice(offset, offset + cipherLen));
     offset += cipherLen;
   }
@@ -477,7 +489,6 @@ let asymMultiB: EncryptedArtifact;
 beforeAll(async () => {
   installMockServiceWorkerScope();
   await import('../lib/service-worker');
-  await sodium.ready;
 
   recipientKeys = generateAsymmetricKeys();
   otherKeys = generateAsymmetricKeys();
@@ -590,6 +601,37 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
       const header = fetchResult?.response?.headers.get('Content-Disposition') ?? '';
       assertHeader(header);
       await fetchResult?.response?.body?.cancel();
+    }
+  });
+
+  test('Content-Disposition encodes filename* per RFC 8187', async () => {
+    const client = createMockClient();
+
+    const cases: Array<{ filename: string; expected: string }> = [
+      {
+        // RFC 8187 Section 3.2.3 example characters
+        filename: '£ and € rates.txt',
+        expected:
+          'attachment; filename="_ and _ rates.txt"; filename*=UTF-8\'\'%C2%A3%20and%20%E2%82%AC%20rates.txt',
+      },
+      {
+        // All RFC 8187 attr-char symbols stay unencoded; *, ', %, (, ), and spaces are percent-encoded
+        filename: "!#$&+-.^_`|~*'%( )ą.txt",
+        expected:
+          "attachment; filename=\"!#$&+-.^_`|~*'%( )_.txt\"; filename*=UTF-8''!#$&+-.^_`|~%2A%27%25%28%20%29%C4%85.txt",
+      },
+      {
+        // 4-byte UTF-8 emoji and lone UTF-16 surrogate (replaced with U+FFFD per WHATWG UTF-8 encoding)
+        filename: '🔐\uD800.enc',
+        expected: 'attachment; filename="__.enc"; filename*=UTF-8\'\'%F0%9F%94%90%EF%BF%BD.enc',
+      },
+    ];
+
+    for (const { filename, expected } of cases) {
+      await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename });
+      const fetchResult = dispatchFetch(FILE_URL);
+      expect(fetchResult.response?.headers.get('Content-Disposition')).toBe(expected);
+      await fetchResult.response?.body?.cancel();
     }
   });
 
@@ -790,7 +832,7 @@ describe('Symmetric encryption & decryption flow', () => {
     const client = createMockClient();
 
     const emptyEnc = await encryptSymmetricFlow(client, 'empty-pass', [new Uint8Array(0)]);
-    expect(emptyEnc.cipherChunks[0].byteLength).toBe(crypto_secretstream_xchacha20poly1305_ABYTES);
+    expect(emptyEnc.cipherChunks[0].byteLength).toBe(STREAM_ABYTES);
 
     const testEmpty = await sendCommand(client, {
       cmd: 'TEST_SYMMETRIC_DECRYPTION',
@@ -1043,12 +1085,28 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
 
 describe('Cryptographic security & attack resistance', () => {
   test('wire format independently decrypts with standard Argon2id / ML-KEM-1024-P384 -> HKDF-SHA384 -> XChaCha20-Poly1305', async () => {
+    expect(STREAM_HEADER_BYTES).toBe(HEADER_BYTES);
+    expect(STREAM_ABYTES).toBe(ABYTES);
+
     const hkdfInfo = encoder.encode('paslaptis-hpq-file-key');
+    const initDomain = encoder.encode('paslaptis-secretstream-init-v1\0');
+    const streamInitInfo = new Uint8Array(initDomain.byteLength + 8 + SIGNATURE.byteLength);
+    streamInitInfo.set(initDomain, 0);
+    new DataView(streamInitInfo.buffer).setBigUint64(
+      initDomain.byteLength,
+      DEFAULT_REKEY_INTERVAL,
+      false,
+    );
+    streamInitInfo.set(SIGNATURE, initDomain.byteLength + 8);
+    const chunk0Aad = new Uint8Array(SIGNATURE.byteLength + 16);
+    chunk0Aad.set(SIGNATURE, 0);
 
     const salt = symMultiA.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
     const symStreamHeader = symMultiA.header.subarray(
       SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
     );
+    expect(symStreamHeader.byteLength).toBe(HEADER_BYTES);
+
     const passwordKey = await argon2idAsync(SYM_PASSWORD, salt, {
       m: 65536,
       t: 3,
@@ -1057,35 +1115,34 @@ describe('Cryptographic security & attack resistance', () => {
     });
     const symFileKey = hkdf(sha384, passwordKey, undefined, hkdfInfo, 32);
 
-    const rawSymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
-      symStreamHeader,
-      passwordKey,
-    );
-    expect(
-      sodium.crypto_secretstream_xchacha20poly1305_pull(
-        rawSymState,
-        symMultiA.cipherChunks[0],
-        null,
-      ),
-    ).toBe(false);
+    const rawSymState = ssInitPull(symStreamHeader, passwordKey);
+    expect(ssPull(rawSymState, symMultiA.cipherChunks[0])).toBeNull();
+    ssDestroy(rawSymState);
 
-    const symState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
-      symStreamHeader,
+    const symDerived = hkdf(
+      sha384,
       symFileKey,
+      symStreamHeader,
+      streamInitInfo,
+      KEY_BYTES + HEADER_BYTES,
     );
+    const symChunk0Nonce = new Uint8Array(24);
+    symChunk0Nonce.set(symDerived.subarray(KEY_BYTES), 0);
+    const symChunk0Plain = xchacha20poly1305(
+      symDerived.subarray(0, KEY_BYTES),
+      symChunk0Nonce,
+      chunk0Aad,
+    ).decrypt(symMultiA.cipherChunks[0]);
+    expect(symChunk0Plain[0]).toBe(TAG_MESSAGE);
+    expect(symChunk0Plain.subarray(1)).toEqual(MULTI_PLAIN[0]);
+
+    const symState = ssInitPull(symStreamHeader, symFileKey);
     const symOut: Uint8Array[] = [];
     for (let i = 0; i < symMultiA.cipherChunks.length; i++) {
-      const pulled = sodium.crypto_secretstream_xchacha20poly1305_pull(
-        symState,
-        symMultiA.cipherChunks[i],
-        null,
-      );
-      expect(pulled).not.toBe(false);
+      const pulled = ssPull(symState, symMultiA.cipherChunks[i]);
+      expect(pulled).not.toBeNull();
       if (!pulled) throw new Error('Expected valid symmetric chunk');
-      const expectedTag =
-        i === symMultiA.cipherChunks.length - 1
-          ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
-          : sodium.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+      const expectedTag = i === symMultiA.cipherChunks.length - 1 ? TAG_FINAL : TAG_MESSAGE;
       expect(pulled.tag).toBe(expectedTag);
       symOut.push(pulled.message);
     }
@@ -1098,39 +1155,40 @@ describe('Cryptographic security & attack resistance', () => {
     const asymStreamHeader = asymMultiA.header.subarray(
       ASYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
     );
+    expect(asymStreamHeader.byteLength).toBe(HEADER_BYTES);
+
     const secretKeyBytes = Uint8Array.fromBase64(recipientKeys.secretKey);
     const sharedSecret = ml_kem1024_p384.decapsulate(kemCt, secretKeyBytes);
     const asymFileKey = hkdf(sha384, sharedSecret, undefined, hkdfInfo, 32);
 
-    const rawAsymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
-      asymStreamHeader,
-      sharedSecret.subarray(0, 32),
-    );
-    expect(
-      sodium.crypto_secretstream_xchacha20poly1305_pull(
-        rawAsymState,
-        asymMultiA.cipherChunks[0],
-        null,
-      ),
-    ).toBe(false);
+    const rawAsymState = ssInitPull(asymStreamHeader, sharedSecret.subarray(0, 32));
+    expect(ssPull(rawAsymState, asymMultiA.cipherChunks[0])).toBeNull();
+    ssDestroy(rawAsymState);
 
-    const asymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
-      asymStreamHeader,
+    const asymDerived = hkdf(
+      sha384,
       asymFileKey,
+      asymStreamHeader,
+      streamInitInfo,
+      KEY_BYTES + HEADER_BYTES,
     );
+    const asymChunk0Nonce = new Uint8Array(24);
+    asymChunk0Nonce.set(asymDerived.subarray(KEY_BYTES), 0);
+    const asymChunk0Plain = xchacha20poly1305(
+      asymDerived.subarray(0, KEY_BYTES),
+      asymChunk0Nonce,
+      chunk0Aad,
+    ).decrypt(asymMultiA.cipherChunks[0]);
+    expect(asymChunk0Plain[0]).toBe(TAG_MESSAGE);
+    expect(asymChunk0Plain.subarray(1)).toEqual(MULTI_PLAIN[0]);
+
+    const asymState = ssInitPull(asymStreamHeader, asymFileKey);
     const asymOut: Uint8Array[] = [];
     for (let i = 0; i < asymMultiA.cipherChunks.length; i++) {
-      const pulled = sodium.crypto_secretstream_xchacha20poly1305_pull(
-        asymState,
-        asymMultiA.cipherChunks[i],
-        null,
-      );
-      expect(pulled).not.toBe(false);
+      const pulled = ssPull(asymState, asymMultiA.cipherChunks[i]);
+      expect(pulled).not.toBeNull();
       if (!pulled) throw new Error('Expected valid asymmetric chunk');
-      const expectedTag =
-        i === asymMultiA.cipherChunks.length - 1
-          ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
-          : sodium.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+      const expectedTag = i === asymMultiA.cipherChunks.length - 1 ? TAG_FINAL : TAG_MESSAGE;
       expect(pulled.tag).toBe(expectedTag);
       asymOut.push(pulled.message);
     }
@@ -1694,7 +1752,7 @@ describe('Cryptographic security & attack resistance', () => {
   test('handles truncated chunks (< ABYTES) and password edge cases (null bytes, >72B length, Unicode NFC vs NFD, empty)', async () => {
     const client = createMockClient();
 
-    for (const len of [0, 5, crypto_secretstream_xchacha20poly1305_ABYTES - 1]) {
+    for (const len of [0, 5, STREAM_ABYTES - 1]) {
       expect(
         (
           await sendCommand(client, {
@@ -1891,5 +1949,77 @@ describe('Cryptographic security & attack resistance', () => {
     expect(cleanDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
     expect(cleanDec.stream.ok).toBe(true);
     expect(cleanDec.stream.data).toEqual(SINGLE_PLAIN);
+  }, 15_000);
+
+  test('enforces stream direction: rejects PROCEED_DECRYPTION during encryption and PROCEED_ENCRYPTION during decryption', async () => {
+    const client = createMockClient();
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'dir-enc.enc' });
+    const encFetch = dispatchFetch(FILE_URL);
+    const encStream = consumeStream(encFetch.response!);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+          remotePublicKey: recipientKeys.publicKey,
+          chunk: MULTI_PLAIN[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('ENCRYPTION_CONTINUE');
+
+    expect(() =>
+      dispatchMessage(
+        { cmd: 'PROCEED_DECRYPTION', chunk: asymMultiA.cipherChunks[1], last: false },
+        client,
+      ),
+    ).toThrow('Incorrect stream state');
+
+    expect(
+      (await sendCommand(client, { cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: true }))
+        .reply,
+    ).toBe('ENCRYPTION_FINISHED');
+    expect((await encStream).ok).toBe(true);
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename: 'dir-dec.bin' });
+    const decFetch = dispatchFetch(FILE_URL);
+    const decStream = consumeStream(decFetch.response!);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymMultiA.header,
+          chunk: asymMultiA.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_CONTINUE');
+
+    expect(() =>
+      dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: false }, client),
+    ).toThrow('Incorrect stream state');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'PROCEED_DECRYPTION',
+          chunk: asymMultiA.cipherChunks[1],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_CONTINUE');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'PROCEED_DECRYPTION',
+          chunk: asymMultiA.cipherChunks[2],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_FINISHED');
+    const decResult = await decStream;
+    expect(decResult.ok).toBe(true);
+    expect(decResult.data).toEqual(concatBytes(MULTI_PLAIN));
   }, 15_000);
 });

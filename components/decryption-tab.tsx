@@ -35,11 +35,7 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import {
-  CHUNK_SIZE,
-  SIGNATURES,
-  crypto_secretstream_xchacha20poly1305_ABYTES,
-} from '@/lib/constants';
+import { CHUNK_SIZE, SIGNATURES, STREAM_ABYTES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import type { WorkerCommand } from '@/types/sw.types';
 
@@ -59,7 +55,7 @@ const SECRET_HEADER_START = SALT_END;
 const SECRET_HEADER_END = SECRET_HEADER_START + HEADER_BYTES;
 const PUBLIC_HEADER_START = SIGNATURE_BYTES;
 const PUBLIC_HEADER_END = PUBLIC_HEADER_START + HEADER_BYTES;
-const CHUNK_SPAN = CHUNK_SIZE + crypto_secretstream_xchacha20poly1305_ABYTES;
+const CHUNK_SPAN = CHUNK_SIZE + STREAM_ABYTES;
 const PARENTHETICAL = / *\([^)]*\) */g;
 const BYTE_UNITS = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
 

@@ -49,7 +49,7 @@ export type StreamState<D extends StreamDirection = StreamDirection> = {
 export type PushState = StreamState<'push'>;
 export type PullState = StreamState<'pull'>;
 
-export function initPush(
+export function ssInitPush(
   key: Uint8Array,
   options?: StreamOptions,
 ): { state: PushState; header: Uint8Array } {
@@ -65,7 +65,11 @@ export function initPush(
   };
 }
 
-export function initPull(header: Uint8Array, key: Uint8Array, options?: StreamOptions): PullState {
+export function ssInitPull(
+  header: Uint8Array,
+  key: Uint8Array,
+  options?: StreamOptions,
+): PullState {
   assertBytes(key, 'key', KEY_BYTES);
   assertBytes(header, 'header', HEADER_BYTES);
   const { signature, rekeyInterval } = parseOptions(options);
@@ -73,7 +77,7 @@ export function initPull(header: Uint8Array, key: Uint8Array, options?: StreamOp
   return createState('pull', key, header, signature, rekeyInterval);
 }
 
-export function push(
+export function ssPush(
   state: PushState,
   message: Uint8Array,
   tag: StreamTag = TAG_MESSAGE,
@@ -94,25 +98,25 @@ export function push(
     throw new RangeError(`invalid stream tag: ${String(tag)}`);
   }
 
-  const plain = new Uint8Array(TAG_BYTES + message.byteLength);
-  plain[0] = tag;
-  plain.set(message, TAG_BYTES);
-
-  const nonce = buildNonce(state.noncePrefix, state.epochCounter);
   const aad = buildAad(state.signature, state.counter, additionalData);
-
+  const plain = new Uint8Array(TAG_BYTES + message.byteLength);
+  let nonce: Uint8Array | undefined;
   let ciphertext: Uint8Array;
   try {
+    plain[0] = tag;
+    plain.set(message, TAG_BYTES);
+    nonce = buildNonce(state.noncePrefix, state.epochCounter);
     ciphertext = xchacha20poly1305(state.key, nonce, aad).encrypt(plain);
   } finally {
-    clean(plain, nonce);
+    clean(plain);
+    if (nonce) clean(nonce);
   }
 
   advanceState(state, tag);
   return ciphertext;
 }
 
-export function pull(
+export function ssPull(
   state: PullState,
   ciphertext: Uint8Array,
   additionalData?: Uint8Array,
@@ -128,8 +132,8 @@ export function pull(
     return null;
   }
 
-  const nonce = buildNonce(state.noncePrefix, state.epochCounter);
   const aad = buildAad(state.signature, state.counter, additionalData);
+  const nonce = buildNonce(state.noncePrefix, state.epochCounter);
 
   let plain: Uint8Array;
   try {
@@ -147,14 +151,19 @@ export function pull(
     }
 
     const message = plain.slice(TAG_BYTES);
-    advanceState(state, tag);
+    try {
+      advanceState(state, tag);
+    } catch (err) {
+      clean(message);
+      throw err;
+    }
     return { message, tag };
   } finally {
     clean(plain);
   }
 }
 
-export function rekey(state: StreamState): void {
+export function ssRekey(state: StreamState): void {
   assertValidState(state);
   if (state.finalized) {
     throw new Error('cannot rekey a finalized stream');
@@ -165,7 +174,7 @@ export function rekey(state: StreamState): void {
   rekeyInternal(state);
 }
 
-export function destroy(state: StreamState): void {
+export function ssDestroy(state: StreamState): void {
   if (!state || typeof state !== 'object') {
     throw new TypeError('invalid stream state');
   }
@@ -209,7 +218,7 @@ function advanceState(state: StreamState, tag: StreamTag): void {
   state.epochCounter += 1n;
 
   if (tag === TAG_FINAL || state.counter > MAX_COUNTER) {
-    destroy(state);
+    ssDestroy(state);
     return;
   }
 
@@ -219,27 +228,35 @@ function advanceState(state: StreamState, tag: StreamTag): void {
 }
 
 function rekeyInternal(state: StreamState): void {
-  const salt = new Uint8Array(HEADER_BYTES + COUNTER_BYTES + 8);
-  salt.set(state.noncePrefix, 0);
-  const view = new DataView(salt.buffer, salt.byteOffset, salt.byteLength);
-  writeBigUint128(view, HEADER_BYTES, state.counter);
-  view.setBigUint64(HEADER_BYTES + COUNTER_BYTES, state.epochCounter, false);
-
   const info = new Uint8Array(REKEY_DOMAIN.byteLength + state.signature.byteLength);
   info.set(REKEY_DOMAIN, 0);
   info.set(state.signature, REKEY_DOMAIN.byteLength);
 
-  const derived = hkdf(sha384, state.key, salt, info, KEY_BYTES + HEADER_BYTES);
+  const salt = new Uint8Array(HEADER_BYTES + COUNTER_BYTES + 8);
+  let derived: Uint8Array | undefined;
   try {
+    salt.set(state.noncePrefix, 0);
+    const view = new DataView(salt.buffer, salt.byteOffset, salt.byteLength);
+    writeBigUint128(view, HEADER_BYTES, state.counter);
+    view.setBigUint64(HEADER_BYTES + COUNTER_BYTES, state.epochCounter, false);
+
+    derived = hkdf(sha384, state.key, salt, info, KEY_BYTES + HEADER_BYTES);
     const nextKey = derived.slice(0, KEY_BYTES);
-    const nextNoncePrefix = derived.slice(KEY_BYTES, KEY_BYTES + HEADER_BYTES);
+    let nextNoncePrefix: Uint8Array;
+    try {
+      nextNoncePrefix = derived.slice(KEY_BYTES, KEY_BYTES + HEADER_BYTES);
+    } catch (err) {
+      clean(nextKey);
+      throw err;
+    }
     clean(state.key, state.noncePrefix);
     state.key = nextKey;
     state.noncePrefix = nextNoncePrefix;
     state.epochCounter = 0n;
     state.rekeyCount += 1n;
   } finally {
-    clean(derived, salt);
+    clean(salt);
+    if (derived) clean(derived);
   }
 }
 
@@ -254,9 +271,9 @@ function buildInitInfo(rekeyInterval: bigint, signature: Uint8Array): Uint8Array
 
 function buildNonce(noncePrefix: Uint8Array, epochCounter: bigint): Uint8Array {
   const nonce = new Uint8Array(NONCE_BYTES);
-  nonce.set(noncePrefix, 0);
   const view = new DataView(nonce.buffer, nonce.byteOffset, nonce.byteLength);
   view.setBigUint64(HEADER_BYTES, epochCounter, false);
+  nonce.set(noncePrefix, 0);
   return nonce;
 }
 

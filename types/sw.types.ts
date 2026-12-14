@@ -1,5 +1,5 @@
 import { SIGNATURES } from '@/lib/constants';
-import { type StateAddress } from 'libsodium-wrappers-sumo';
+import { PullState, PushState } from '@/lib/crypto-secretstream';
 
 export type Binary = ArrayBuffer | Uint8Array;
 export type FileKind = keyof typeof SIGNATURES;
@@ -77,10 +77,6 @@ interface AsymmetricDecryptionPayload {
 
 interface TestSymmetricDecryptionCmd extends BaseMessage, SymmetricDecryptionPayload {
   cmd: 'TEST_SYMMETRIC_DECRYPTION';
-  password: string;
-  fileHeader: Binary;
-  chunk: Binary;
-  last: boolean;
 }
 
 interface TestAsymmetricDecryptionCmd extends BaseMessage, AsymmetricDecryptionPayload {
@@ -137,5 +133,5 @@ export type SwReply =
 export type Session = {
   controller?: ReadableStreamDefaultController<Uint8Array>;
   filename?: string;
-  state?: StateAddress;
+  state?: PushState | PullState;
 };

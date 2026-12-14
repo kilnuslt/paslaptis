@@ -1,6 +1,5 @@
 /// <reference lib="WebWorker" />
 
-import sodium, { type StateAddress } from 'libsodium-wrappers-sumo';
 import { after, toBytes } from './utils';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
@@ -13,7 +12,7 @@ import {
 } from './constants';
 import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
-import { randomBytes } from '@noble/ciphers/utils.js';
+import { clean, randomBytes } from '@noble/ciphers/utils.js';
 import {
   deriveFileKey,
   deriveKeyFromPassword,
@@ -21,6 +20,19 @@ import {
   validateRemotePublicKey,
   validateSecretKey,
 } from './crypto';
+import {
+  PullState,
+  PushState,
+  ssDestroy,
+  ssInitPull,
+  ssInitPush,
+  ssPull,
+  ssPush,
+  StreamState,
+  StreamTag,
+  TAG_FINAL,
+  TAG_MESSAGE,
+} from './crypto-secretstream';
 
 const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 
@@ -31,13 +43,6 @@ const decoder = new TextDecoder();
 const CHUNK_DELAY_MS = 500;
 
 const session: Session = {};
-
-// Sodium init
-let isSodiumReady = false;
-const sodiumReady = sodium.ready.then(() => {
-  isSodiumReady = true;
-});
-void sodiumReady.catch(() => {});
 
 // WS init
 scope.addEventListener('install', (event) => {
@@ -50,9 +55,16 @@ scope.addEventListener('activate', (event) => {
 scope.addEventListener('fetch', (event) => {
   if (!event.request.url.startsWith(downloadPrefix)) return;
 
+  let streamControllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      streamControllerRef = controller;
       session.controller = controller;
+    },
+    cancel() {
+      if (session.controller === streamControllerRef) {
+        session.controller = undefined;
+      }
     },
   });
 
@@ -66,13 +78,9 @@ scope.addEventListener('fetch', (event) => {
 });
 
 scope.addEventListener('message', (event) => {
-  if (isSodiumReady) {
-    const pending = handleMessage(event);
-    if (pending) event.waitUntil(pending);
-    return;
-  }
-
-  event.waitUntil(sodiumReady.then(() => handleMessage(event)));
+  const pending = handleMessage(event);
+  if (pending) event.waitUntil(pending);
+  return;
 });
 
 function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined {
@@ -84,7 +92,7 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
   switch (command.cmd) {
     case 'INIT_ASYMMETRIC_ENCRYPTION':
       return after(CHUNK_DELAY_MS, () => {
-        initAsymetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
+        initAsymmetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
       });
     case 'INIT_SYMMETRIC_ENCRYPTION':
       return after(CHUNK_DELAY_MS, () =>
@@ -152,10 +160,13 @@ function streamController(): ReadableStreamDefaultController<Uint8Array> {
   throw new TypeError('stream does not exist');
 }
 
-function streamState(): StateAddress {
+function streamState<D extends 'push' | 'pull'>(
+  expected: D,
+): Extract<StreamState, { direction: D }> {
   const state = session.state;
   if (!state) throw new Error('Secret stream is not initialized');
-  return state;
+  if (state.direction !== expected) throw new Error('Incorrect stream state');
+  return state as Extract<StreamState, { direction: D }>;
 }
 
 function assignFilename(
@@ -167,25 +178,26 @@ function assignFilename(
   post(client, reply);
 }
 
-function streamTag(last: boolean): number {
-  return last
-    ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
-    : sodium.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+function streamTag(last: boolean): StreamTag {
+  return last ? TAG_FINAL : TAG_MESSAGE;
 }
 
-function sealChunk(chunk: Binary, last: boolean): Uint8Array {
-  return sodium.crypto_secretstream_xchacha20poly1305_push(
-    streamState(),
-    toBytes(chunk),
-    null,
-    streamTag(last),
-  );
+function replaceSessionState(next: PushState | PullState): void {
+  if (session.state) ssDestroy(session.state);
+  session.state = next;
 }
 
-function writeCipherChunk(client: Client, chunk: Binary, last: boolean, copy: boolean): void {
-  const ciphertext = sealChunk(chunk, last);
+function clearSessionState(): void {
+  if (session.state) {
+    ssDestroy(session.state);
+    session.state = undefined;
+  }
+}
+
+function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
+  const ciphertext = ssPush(streamState('push'), toBytes(chunk), streamTag(last));
   const controller = streamController();
-  controller.enqueue(copy ? new Uint8Array(ciphertext) : ciphertext);
+  controller.enqueue(ciphertext);
 
   if (last) {
     controller.close();
@@ -197,7 +209,8 @@ function writeCipherChunk(client: Client, chunk: Binary, last: boolean, copy: bo
 
   post(client, 'ENCRYPTION_CONTINUE');
 }
-function initAsymetricEncryption(
+
+function initAsymmetricEncryption(
   client: Client,
   remotePublicKeyBY64: string,
   chunk: Binary,
@@ -219,17 +232,22 @@ function initAsymetricEncryption(
   }
 
   const { cipherText, sharedSecret } = encapsulated;
-  const fileKey = deriveFileKey(sharedSecret);
+  let fileKey: Uint8Array | undefined;
+  try {
+    fileKey = deriveFileKey(sharedSecret);
+    const controller = streamController();
+    const { state, header } = ssInitPush(fileKey);
+    replaceSessionState(state);
 
-  const { state, header } = sodium.crypto_secretstream_xchacha20poly1305_init_push(fileKey);
-  session.state = state;
-
-  const controller = streamController();
-  controller.enqueue(encoder.encode(SIGNATURES.asymmetric)); // 64B magic bytes
-  controller.enqueue(new Uint8Array([1])); // 1B file format version
-  controller.enqueue(cipherText); // 1665B ciphertext
-  controller.enqueue(header); // 24B nonce
-  writeCipherChunk(client, chunk, last, true);
+    controller.enqueue(encoder.encode(SIGNATURES.asymmetric)); // 64B magic bytes
+    controller.enqueue(new Uint8Array([FILE_FORMAT_VERSION])); // 1B file format version
+    controller.enqueue(cipherText); // 1665B ciphertext
+    controller.enqueue(header); // 16B stream header
+    writeCipherChunk(client, chunk, last);
+  } finally {
+    clean(sharedSecret);
+    if (fileKey) clean(fileKey);
+  }
 }
 
 async function initSymmetricEncryption(
@@ -245,32 +263,36 @@ async function initSymmetricEncryption(
 
   const salt = randomBytes(SALTBYTES);
   const passwordKey = await deriveKeyFromPassword(password, salt);
+  let fileKey: Uint8Array | undefined;
+  try {
+    fileKey = deriveFileKey(passwordKey);
+    const controller = streamController();
+    const { state, header } = ssInitPush(fileKey);
+    replaceSessionState(state);
 
-  const fileKey = deriveFileKey(passwordKey);
-
-  const { state, header } = sodium.crypto_secretstream_xchacha20poly1305_init_push(fileKey);
-  session.state = state;
-
-  const controller = streamController();
-  controller.enqueue(encoder.encode(SIGNATURES.symmetric)); // 64B magic bytes
-  controller.enqueue(new Uint8Array([1])); // 1B file format version
-  controller.enqueue(salt); // 16B Argon salt
-  controller.enqueue(header); // 24B nonce
-  writeCipherChunk(client, chunk, last, true);
+    controller.enqueue(encoder.encode(SIGNATURES.symmetric)); // 64B magic bytes
+    controller.enqueue(new Uint8Array([FILE_FORMAT_VERSION])); // 1B file format version
+    controller.enqueue(salt); // 16B Argon2id salt
+    controller.enqueue(header); // 16B stream header
+    writeCipherChunk(client, chunk, last);
+  } finally {
+    clean(passwordKey);
+    if (fileKey) clean(fileKey);
+  }
 }
 
 function proceedEncryption(client: Client, chunk: Binary, last: boolean): void {
-  writeCipherChunk(client, chunk, last, false);
+  writeCipherChunk(client, chunk, last);
 }
 
 function failEncryption(client: Client, reply: SwReply): void {
   session.controller?.error(new Error('Encryption failed'));
   session.controller = undefined;
-  session.state = undefined;
+  clearSessionState();
   post(client, reply);
 }
 
-type StreamOpening = { state: StateAddress; error?: never } | { state?: never; error: SwReply };
+type StreamOpening = { state: PullState; error?: never } | { state?: never; error: SwReply };
 
 function checkFile(client: Client, prefix: Binary): void {
   const data = toBytes(prefix);
@@ -308,7 +330,7 @@ function readFileHeader(
 }
 
 function initPull(fileKey: Uint8Array, streamHeader: Uint8Array): StreamOpening {
-  return { state: sodium.crypto_secretstream_xchacha20poly1305_init_pull(streamHeader, fileKey) };
+  return { state: ssInitPull(streamHeader, fileKey) };
 }
 
 async function openSymmetricStream(password: string, fileHeader: Binary): Promise<StreamOpening> {
@@ -318,37 +340,55 @@ async function openSymmetricStream(password: string, fileHeader: Binary): Promis
   if (!parsed) return { error: 'INVALID_FILE' };
 
   const passwordKey = await deriveKeyFromPassword(password, parsed.keyMaterial);
-  return initPull(deriveFileKey(passwordKey), parsed.streamHeader);
+  let fileKey: Uint8Array | undefined;
+  try {
+    fileKey = deriveFileKey(passwordKey);
+    return initPull(fileKey, parsed.streamHeader);
+  } finally {
+    clean(passwordKey);
+    if (fileKey) clean(fileKey);
+  }
 }
 
 function openAsymmetricStream(secretKeyB64: string, fileHeader: Binary): StreamOpening {
   const secretKey = validateSecretKey(secretKeyB64);
   if (!secretKey) return { error: 'INVALID_SECRET_KEY' };
 
-  const parsed = readFileHeader(fileHeader, 'asymmetric');
-  if (!parsed) return { error: 'INVALID_FILE' };
-
-  let sharedSecret: Uint8Array;
+  let sharedSecret: Uint8Array | undefined;
+  let fileKey: Uint8Array | undefined;
   try {
-    sharedSecret = ml_kem1024_p384.decapsulate(parsed.keyMaterial, secretKey);
-  } catch {
-    return { error: 'INVALID_FILE' };
-  }
+    const parsed = readFileHeader(fileHeader, 'asymmetric');
+    if (!parsed) return { error: 'INVALID_FILE' };
 
-  return initPull(deriveFileKey(sharedSecret), parsed.streamHeader);
+    try {
+      sharedSecret = ml_kem1024_p384.decapsulate(parsed.keyMaterial, secretKey);
+    } catch {
+      return { error: 'INVALID_FILE' };
+    }
+
+    fileKey = deriveFileKey(sharedSecret);
+    return initPull(fileKey, parsed.streamHeader);
+  } finally {
+    clean(secretKey);
+    if (sharedSecret) clean(sharedSecret);
+    if (fileKey) clean(fileKey);
+  }
 }
 
-function openChunk(state: StateAddress, chunk: Binary, last: boolean): Uint8Array | undefined {
-  let result: { message: Uint8Array; tag: number } | false;
+function openChunk(state: PullState, chunk: Binary, last: boolean): Uint8Array | undefined {
+  let result: { message: Uint8Array; tag: StreamTag } | null;
   try {
-    result = sodium.crypto_secretstream_xchacha20poly1305_pull(state, toBytes(chunk), null);
+    result = ssPull(state, toBytes(chunk));
   } catch {
     return;
   }
   if (!result) return;
 
-  const isFinal = result.tag === sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL;
-  if (isFinal !== last) return;
+  const isFinal = result.tag === TAG_FINAL;
+  if (isFinal !== last) {
+    clean(result.message);
+    return;
+  }
 
   return result.message;
 }
@@ -365,7 +405,14 @@ function replyToTest(
     return;
   }
 
-  post(client, openChunk(opening.state, chunk, last) ? 'DECRYPTION_TEST_PASSED' : wrongKeyReply);
+  let message: Uint8Array | undefined;
+  try {
+    message = openChunk(opening.state, chunk, last);
+    post(client, message ? 'DECRYPTION_TEST_PASSED' : wrongKeyReply);
+  } finally {
+    if (message) clean(message);
+    ssDestroy(opening.state);
+  }
 }
 
 async function testSymmetricDecryption(
@@ -401,7 +448,7 @@ function startDecryption(
     return;
   }
 
-  session.state = opening.state;
+  replaceSessionState(opening.state);
   writePlainChunk(client, chunk, last);
 }
 
@@ -428,7 +475,7 @@ function initAsymmetricDecryption(
 }
 
 function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
-  const message = openChunk(streamState(), chunk, last);
+  const message = openChunk(streamState('pull'), chunk, last);
 
   if (!message) {
     failDecryption(client, 'DECRYPTION_FAILED');
@@ -452,7 +499,7 @@ function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
 function failDecryption(client: Client, reply: SwReply): void {
   session.controller?.error(new Error('Decryption failed'));
   session.controller = undefined;
-  session.state = undefined;
+  clearSessionState();
   post(client, reply);
 }
 
@@ -501,13 +548,18 @@ function sanitizeFilename(raw: unknown): string {
   return base;
 }
 
-function encodeRFC5987(value: string): string {
-  const RFC5987_ATTR_CHAR = /^[A-Za-z0-9!#$&+\-.^_`|~]$/;
+const RFC8187_ATTR_CHARS = new Set(
+  Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&+-.^_`|~', (ch) =>
+    ch.charCodeAt(0),
+  ),
+);
 
-  let out = '';
+function encodeRFC8187(value: string): string {
+  let out = "UTF-8''";
   for (const byte of encoder.encode(value)) {
-    const ch = String.fromCharCode(byte);
-    out += RFC5987_ATTR_CHAR.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+    out += RFC8187_ATTR_CHARS.has(byte)
+      ? String.fromCharCode(byte)
+      : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
   }
   return out;
 }
@@ -526,5 +578,5 @@ function contentDisposition(raw: unknown): string {
     return `attachment; filename="${asciiFallback}"`;
   }
 
-  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRFC5987(safeName)}`;
+  return `attachment; filename="${asciiFallback}"; filename*=${encodeRFC8187(safeName)}`;
 }
