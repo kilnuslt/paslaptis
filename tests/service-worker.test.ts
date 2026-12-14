@@ -1460,6 +1460,16 @@ describe('Cryptographic security & attack resistance', () => {
   test('fails closed with zero plaintext leaked on INIT_*_DECRYPTION key or header errors', async () => {
     const client = createMockClient();
 
+    const emptyPassDec = await decryptSymmetricFlow(
+      client,
+      '',
+      symSingle.header,
+      symSingle.cipherChunks,
+    );
+    expect(emptyPassDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_PASSWORD']);
+    expect(emptyPassDec.stream.ok).toBe(false);
+    expect(emptyPassDec.stream.data.byteLength).toBe(0);
+
     const wrongPassDec = await decryptSymmetricFlow(
       client,
       'definitely-wrong-password',
@@ -1773,14 +1783,69 @@ describe('Cryptographic security & attack resistance', () => {
       ).reply,
     ).toBe('DECRYPTION_TEST_PASSED');
 
-    const emptyPassEnc = await encryptSymmetricFlow(client, '', [SINGLE_PLAIN]);
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'empty-pass.enc',
+    });
+    const emptyPassFetch = dispatchFetch(FILE_URL);
+    const emptyPassStream = consumeStream(emptyPassFetch.response!);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+          password: '',
+          chunk: SINGLE_PLAIN,
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_PASSWORD');
+    const emptyEncResult = await emptyPassStream;
+    expect(emptyEncResult.ok).toBe(false);
+    expect(emptyEncResult.data.byteLength).toBe(0);
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+          password: undefined as unknown as string,
+          chunk: SINGLE_PLAIN,
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_PASSWORD');
+
     expect(
       (
         await sendCommand(client, {
           cmd: 'TEST_SYMMETRIC_DECRYPTION',
-          password: ' ',
-          fileHeader: emptyPassEnc.header,
-          chunk: emptyPassEnc.cipherChunks[0],
+          password: '',
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_PASSWORD');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: undefined as unknown as string,
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_PASSWORD');
+
+    const spacePassEnc = await encryptSymmetricFlow(client, ' ', [SINGLE_PLAIN]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: '  ',
+          fileHeader: spacePassEnc.header,
+          chunk: spacePassEnc.cipherChunks[0],
           last: true,
         })
       ).reply,
@@ -1789,9 +1854,9 @@ describe('Cryptographic security & attack resistance', () => {
       (
         await sendCommand(client, {
           cmd: 'TEST_SYMMETRIC_DECRYPTION',
-          password: '',
-          fileHeader: emptyPassEnc.header,
-          chunk: emptyPassEnc.cipherChunks[0],
+          password: ' ',
+          fileHeader: spacePassEnc.header,
+          chunk: spacePassEnc.cipherChunks[0],
           last: true,
         })
       ).reply,

@@ -17,6 +17,7 @@ import { randomBytes } from '@noble/ciphers/utils.js';
 import {
   deriveFileKey,
   deriveKeyFromPassword,
+  validatePassword,
   validateRemotePublicKey,
   validateSecretKey,
 } from './crypto';
@@ -205,7 +206,7 @@ function initAsymetricEncryption(
   const remotePublicKey = validateRemotePublicKey(remotePublicKeyBY64);
 
   if (!remotePublicKey) {
-    post(client, 'INVALID_REMOTE_PUBLIC_KEY');
+    failEncryption(client, 'INVALID_REMOTE_PUBLIC_KEY');
     return;
   }
 
@@ -213,7 +214,7 @@ function initAsymetricEncryption(
   try {
     encapsulated = ml_kem1024_p384.encapsulate(remotePublicKey);
   } catch {
-    post(client, 'INVALID_REMOTE_PUBLIC_KEY');
+    failEncryption(client, 'INVALID_REMOTE_PUBLIC_KEY');
     return;
   }
 
@@ -237,6 +238,11 @@ async function initSymmetricEncryption(
   chunk: Binary,
   last: boolean,
 ) {
+  if (!validatePassword(password)) {
+    failEncryption(client, 'INVALID_PASSWORD');
+    return;
+  }
+
   const salt = randomBytes(SALTBYTES);
   const passwordKey = await deriveKeyFromPassword(password, salt);
 
@@ -255,6 +261,13 @@ async function initSymmetricEncryption(
 
 function proceedEncryption(client: Client, chunk: Binary, last: boolean): void {
   writeCipherChunk(client, chunk, last, false);
+}
+
+function failEncryption(client: Client, reply: SwReply): void {
+  session.controller?.error(new Error('Encryption failed'));
+  session.controller = undefined;
+  session.state = undefined;
+  post(client, reply);
 }
 
 type StreamOpening = { state: StateAddress; error?: never } | { state?: never; error: SwReply };
@@ -299,6 +312,8 @@ function initPull(fileKey: Uint8Array, streamHeader: Uint8Array): StreamOpening 
 }
 
 async function openSymmetricStream(password: string, fileHeader: Binary): Promise<StreamOpening> {
+  if (!validatePassword(password)) return { error: 'INVALID_PASSWORD' };
+
   const parsed = readFileHeader(fileHeader, 'symmetric');
   if (!parsed) return { error: 'INVALID_FILE' };
 

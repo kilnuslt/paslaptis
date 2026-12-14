@@ -17,6 +17,10 @@ export function generateAsymmetricKeys() {
 }
 
 export async function deriveKeyFromPassword(password: string, salt: Uint8Array) {
+  if (!validatePassword(password)) {
+    throw new RangeError('Password must not be empty');
+  }
+
   return argon2idAsync(password, salt, {
     m: 65536,
     dkLen: 32,
@@ -29,6 +33,10 @@ export function deriveFileKey(sharedSecret: Uint8Array) {
   const metadata = new TextEncoder().encode('paslaptis-hpq-file-key');
 
   return hkdf(sha384, sharedSecret, undefined, metadata, 32);
+}
+
+export function validatePassword(password: unknown): password is string {
+  return typeof password === 'string' && password.length > 0;
 }
 
 export function validateRemotePublicKey(publicKeyB64: string) {
