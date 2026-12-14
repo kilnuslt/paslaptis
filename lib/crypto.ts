@@ -27,7 +27,19 @@ export function deriveFileKey(sharedSecret: Uint8Array) {
 }
 
 export function validateRemotePublicKey(publicKeyB64: string) {
-  const publicKey = Uint8Array.fromBase64(publicKeyB64);
+  try {
+    const publicKey = Uint8Array.fromBase64(publicKeyB64.trim());
+    return publicKey.length === ml_kem1024_p384.lengths.publicKey ? publicKey : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
-  return publicKey.length === ml_kem1024_p384.lengths.publicKey;
+export function validateSecretKey(secretKeyB64: string) {
+  try {
+    const secretKey = Uint8Array.fromBase64(secretKeyB64.trim());
+    return secretKey.length === ml_kem1024_p384.lengths.secretKey ? secretKey : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -1,87 +1,40 @@
+import { SIGNATURES } from '@/lib/constants';
 import { type StateAddress } from 'libsodium-wrappers-sumo';
 
 export type Binary = ArrayBuffer | Uint8Array;
+export type FileKind = keyof typeof SIGNATURES;
 
 type MessageCmd =
-  | 'prepareFileNameEnc'
-  | 'prepareFileNameDec'
-  | 'checkFile'
-  | 'requestTestDecryption'
-  | 'requestDecKeyPair'
-  | 'requestDecryption'
-  | 'decryptFirstChunk'
-  | 'decryptRestOfChunks'
   | 'PING'
   | 'INIT_ASYMMETRIC_ENCRYPTION'
   | 'INIT_SYMMETRIC_ENCRYPTION'
-  | 'PROCEED_ENCRYPTION';
+  | 'PROCEED_ENCRYPTION'
+  | 'PREPARE_FILE_NAME_ENCRYPTION'
+  | 'PREPARE_FILE_NAME_DECRYPTION'
+  | 'CHECK_FILE'
+  | 'TEST_SYMMETRIC_DECRYPTION'
+  | 'TEST_ASYMMETRIC_DECRYPTION'
+  | 'INIT_SYMMETRIC_DECRYPTION'
+  | 'INIT_ASYMMETRIC_DECRYPTION'
+  | 'PROCEED_DECRYPTION';
 
 interface BaseMessage {
   cmd: MessageCmd;
 }
 
-interface PrepareFileNameEncCommand extends BaseMessage {
-  cmd: 'prepareFileNameEnc';
-  fileName: string;
+interface PingCommand extends BaseMessage {
+  cmd: 'PING';
 }
 
-interface PrepareFileNameDecCommand extends BaseMessage {
-  cmd: 'prepareFileNameDec';
-  fileName: string;
+interface PrepareFileNameEncryptionCmd extends BaseMessage {
+  cmd: 'PREPARE_FILE_NAME_ENCRYPTION';
+  filename: string;
 }
 
-interface ProceedEncryptionCommand extends BaseMessage {
+interface ProceedEncryptionCmd extends BaseMessage {
   cmd: 'PROCEED_ENCRYPTION';
   chunk: Binary;
   last: boolean;
-}
-
-interface CheckFileCommand extends BaseMessage {
-  cmd: 'checkFile';
-  signature: Binary;
-  legacy: Binary;
-}
-
-interface RequestTestDecryptionCommand extends BaseMessage {
-  cmd: 'requestTestDecryption';
-  password: string;
-  signature: Binary;
-  salt: Binary;
-  header: Binary;
-  decFileBuff: Binary;
-}
-
-interface RequestDecKeyPairCommand extends BaseMessage {
-  cmd: 'requestDecKeyPair';
-  privateKey: string;
-  publicKey: string;
-  header: Binary;
-  decFileBuff: Binary;
-  mode: string;
-}
-
-interface RequestDecryptionCommand extends BaseMessage {
-  cmd: 'requestDecryption';
-  password: string;
-  signature: Binary;
-  salt: Binary;
-  header: Binary;
-}
-
-interface DecryptFirstChunkCommand extends BaseMessage {
-  cmd: 'decryptFirstChunk';
-  chunk: Binary;
-  last: boolean;
-}
-
-interface DecryptRestOfChunksCommand extends BaseMessage {
-  cmd: 'decryptRestOfChunks';
-  chunk: Binary;
-  last: boolean;
-}
-
-interface PingCommand extends BaseMessage {
-  cmd: 'PING';
 }
 
 interface InitAsymmetricEncryptionCmd extends BaseMessage {
@@ -98,52 +51,90 @@ interface InitSymmetricEncryptionCmd extends BaseMessage {
   last: boolean;
 }
 
+interface PrepareFileNameDecryptionCmd extends BaseMessage {
+  cmd: 'PREPARE_FILE_NAME_DECRYPTION';
+  filename: string;
+}
+
+interface CheckFileCmd extends BaseMessage {
+  cmd: 'CHECK_FILE';
+  prefix: Binary;
+}
+
+interface SymmetricDecryptionPayload {
+  password: string;
+  fileHeader: Binary;
+  chunk: Binary;
+  last: boolean;
+}
+
+interface AsymmetricDecryptionPayload {
+  secretKey: string;
+  fileHeader: Binary;
+  chunk: Binary;
+  last: boolean;
+}
+
+interface TestSymmetricDecryptionCmd extends BaseMessage, SymmetricDecryptionPayload {
+  cmd: 'TEST_SYMMETRIC_DECRYPTION';
+  password: string;
+  fileHeader: Binary;
+  chunk: Binary;
+  last: boolean;
+}
+
+interface TestAsymmetricDecryptionCmd extends BaseMessage, AsymmetricDecryptionPayload {
+  cmd: 'TEST_ASYMMETRIC_DECRYPTION';
+}
+
+interface InitSymmetricDecryptionCmd extends BaseMessage, SymmetricDecryptionPayload {
+  cmd: 'INIT_SYMMETRIC_DECRYPTION';
+}
+
+interface InitAsymmetricDecryptionCmd extends BaseMessage, AsymmetricDecryptionPayload {
+  cmd: 'INIT_ASYMMETRIC_DECRYPTION';
+}
+
+interface ProceedDecryptionCmd extends BaseMessage {
+  cmd: 'PROCEED_DECRYPTION';
+  chunk: Binary;
+  last: boolean;
+}
+
 export type SwCommand =
   | PingCommand
   | InitAsymmetricEncryptionCmd
   | InitSymmetricEncryptionCmd
-  | ProceedEncryptionCommand
-  | PrepareFileNameEncCommand
-  | PrepareFileNameDecCommand
-  | CheckFileCommand
-  | RequestTestDecryptionCommand
-  | RequestDecKeyPairCommand
-  | RequestDecryptionCommand
-  | DecryptFirstChunkCommand
-  | DecryptRestOfChunksCommand;
+  | ProceedEncryptionCmd
+  | PrepareFileNameEncryptionCmd
+  | PrepareFileNameDecryptionCmd
+  | CheckFileCmd
+  | TestSymmetricDecryptionCmd
+  | TestAsymmetricDecryptionCmd
+  | InitSymmetricDecryptionCmd
+  | InitAsymmetricDecryptionCmd
+  | ProceedDecryptionCmd;
 
 export type SwReply =
+  | 'ENCRYPTION_FILE_PREPARED'
   | 'INVALID_REMOTE_PUBLIC_KEY'
-  | 'filePreparedEnc'
-  | 'filePreparedDec'
-  | 'wrongKeyPair'
-  | 'wrongSecretKey'
-  | 'wrongPublicKey'
-  | 'goodKeyPair'
-  | 'keyPairReady'
-  | 'wrongKeyInput'
   | 'ENCRYPTION_FINISHED'
   | 'ENCRYPTION_CONTINUE'
-  | 'streamReady'
-  | 'keysGenerated'
-  | 'secretKeyEncryption'
-  | 'publicKeyEncryption'
-  | 'oldVersion'
-  | 'badFile'
-  | 'wrongDecKeyPair'
-  | 'wrongDecPrivateKey'
-  | 'wrongDecPublicKey'
-  | 'readyToDecrypt'
-  | 'wrongDecKeys'
-  | 'decKeyPairGenerated'
-  | 'wrongDecKeyInput'
-  | 'wrongPassword'
-  | 'decKeysGenerated'
-  | 'decryptionFinished'
-  | 'continueDecryption';
+  | 'DECRYPTION_FILE_PREPARED'
+  | 'SYMMETRIC_FILE'
+  | 'ASYMMETRIC_FILE'
+  | 'INVALID_FILE'
+  | 'UNSUPPORTED_FILE_VERSION'
+  | 'WRONG_PASSWORD'
+  | 'INVALID_SECRET_KEY'
+  | 'WRONG_SECRET_KEY'
+  | 'DECRYPTION_TEST_PASSED'
+  | 'DECRYPTION_CONTINUE'
+  | 'DECRYPTION_FINISHED'
+  | 'DECRYPTION_FAILED';
 
 export type Session = {
   controller?: ReadableStreamDefaultController<Uint8Array>;
-  fileName?: string;
+  filename?: string;
   state?: StateAddress;
 };
