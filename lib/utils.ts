@@ -1,14 +1,9 @@
 export { cn } from 'cn';
 
-export function after(ms: number, work: () => void): Promise<void> {
+export function after(ms: number, work: () => void | Promise<void>): Promise<void> {
   return new Promise((resolve, reject) => {
     setTimeout(() => {
-      try {
-        work();
-        resolve();
-      } catch (error) {
-        reject(error);
-      }
+      Promise.resolve().then(work).then(resolve, reject);
     }, ms);
   });
 }
@@ -46,4 +41,16 @@ export function startFileDownload(
     document.body.removeChild(tempLink);
     window.URL.revokeObjectURL(blobURL);
   }, 200);
+}
+
+export function passwordEntropy(password: string) {
+  if (!password) return 0;
+
+  let pool = 0;
+  if (/[a-z]/.test(password)) pool += 26;
+  if (/[A-Z]/.test(password)) pool += 26;
+  if (/[0-9]/.test(password)) pool += 10;
+  if (/[^a-zA-Z0-9]/.test(password)) pool += 33;
+
+  return password.length * Math.log2(pool);
 }

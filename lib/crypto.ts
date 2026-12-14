@@ -2,21 +2,26 @@ import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
-import { randomBytes } from '@noble/ciphers/utils.js';
 
 export function generateAsymmetricKeys() {
   const keys = ml_kem1024_p384.keygen();
 
-  return {
-    publicKey: keys.publicKey.toBase64(),
-    secretKey: keys.secretKey.toBase64(),
-  };
+  try {
+    return {
+      publicKey: keys.publicKey.toBase64(),
+      secretKey: keys.secretKey.toBase64(),
+    };
+  } finally {
+    keys.secretKey.fill(0);
+  }
 }
 
 export async function deriveKeyFromPassword(password: string, salt: Uint8Array) {
   return argon2idAsync(password, salt, {
     m: 65536,
     dkLen: 32,
+    t: 3,
+    p: 1,
   });
 }
 

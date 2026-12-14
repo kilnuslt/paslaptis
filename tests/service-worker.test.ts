@@ -1,0 +1,1830 @@
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { argon2idAsync } from '@noble/hashes/argon2.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha384 } from '@noble/hashes/sha2.js';
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import sodium from 'libsodium-wrappers-sumo';
+import {
+  ASYMMETRIC_FILE_HEADER_BYTES,
+  FILE_FORMAT_VERSION,
+  KEM_CIPHERTEXT_BYTES,
+  SALTBYTES,
+  SIGNATURE_BYTES,
+  SIGNATURES,
+  STREAM_HEADER_BYTES,
+  SYMMETRIC_FILE_HEADER_BYTES,
+  crypto_secretstream_xchacha20poly1305_ABYTES,
+} from '@/lib/constants';
+import { generateAsymmetricKeys } from '@/lib/crypto';
+import type { SwCommand, SwReply } from '@/types/sw.types';
+
+const ORIGIN = 'https://paslaptis.test';
+const FILE_URL = `${ORIGIN}/file`;
+const ML_KEM_1024_CT_BYTES = 1568;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+type ListenerMap = Map<string, Set<(event: unknown) => void>>;
+
+interface MockClient {
+  id: string;
+  postMessage: (message: unknown) => void;
+  replies: SwReply[];
+  waitForReply: (timeoutMs?: number) => Promise<SwReply>;
+  clearReplies: () => void;
+}
+
+interface StreamResult {
+  ok: boolean;
+  data: Uint8Array;
+  error?: unknown;
+}
+
+interface EncryptedArtifact {
+  bytes: Uint8Array;
+  header: Uint8Array;
+  cipherChunks: Uint8Array[];
+  response: Response;
+  replies: SwReply[];
+}
+
+const listeners: ListenerMap = new Map();
+const skipWaitingMock = mock(() => Promise.resolve());
+const clientsClaimMock = mock(() => Promise.resolve());
+
+const savedGlobals = {
+  location: Object.getOwnPropertyDescriptor(globalThis, 'location'),
+  addEventListener: Object.getOwnPropertyDescriptor(globalThis, 'addEventListener'),
+  skipWaiting: Object.getOwnPropertyDescriptor(globalThis, 'skipWaiting'),
+  clients: Object.getOwnPropertyDescriptor(globalThis, 'clients'),
+};
+
+function installMockServiceWorkerScope(): void {
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    writable: true,
+    value: { origin: ORIGIN },
+  });
+
+  Object.defineProperty(globalThis, 'addEventListener', {
+    configurable: true,
+    writable: true,
+    value: (type: string, listener: (event: unknown) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+  });
+
+  Object.defineProperty(globalThis, 'skipWaiting', {
+    configurable: true,
+    writable: true,
+    value: skipWaitingMock,
+  });
+
+  Object.defineProperty(globalThis, 'clients', {
+    configurable: true,
+    writable: true,
+    value: { claim: clientsClaimMock },
+  });
+}
+
+function restoreGlobals(): void {
+  for (const [key, descriptor] of Object.entries(savedGlobals)) {
+    if (descriptor) {
+      Object.defineProperty(globalThis, key, descriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, key);
+    }
+  }
+}
+
+function createMockClient(id = 'client-1'): MockClient {
+  const replies: SwReply[] = [];
+  const queue: SwReply[] = [];
+  const waiters: Array<(reply: SwReply) => void> = [];
+
+  return {
+    id,
+    replies,
+    postMessage(message: unknown) {
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'reply' in message &&
+        typeof message.reply === 'string'
+      ) {
+        const reply = message.reply as SwReply;
+        replies.push(reply);
+        const nextWaiter = waiters.shift();
+        if (nextWaiter) {
+          nextWaiter(reply);
+        } else {
+          queue.push(reply);
+        }
+      }
+    },
+    waitForReply(timeoutMs = 10_000): Promise<SwReply> {
+      const queued = queue.shift();
+      if (queued !== undefined) return Promise.resolve(queued);
+
+      return new Promise<SwReply>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const index = waiters.indexOf(onReply);
+          if (index >= 0) waiters.splice(index, 1);
+          reject(new Error(`Timed out after ${timeoutMs}ms waiting for SW reply`));
+        }, timeoutMs);
+
+        const onReply = (reply: SwReply) => {
+          clearTimeout(timer);
+          resolve(reply);
+        };
+        waiters.push(onReply);
+      });
+    },
+    clearReplies() {
+      replies.length = 0;
+      queue.length = 0;
+    },
+  };
+}
+
+function dispatchExtendable(type: 'install' | 'activate'): Promise<unknown[]> {
+  const promises: Promise<unknown>[] = [];
+  const event = {
+    waitUntil(p: Promise<unknown>) {
+      promises.push(Promise.resolve(p));
+    },
+  };
+  for (const listener of listeners.get(type) ?? []) {
+    listener(event);
+  }
+  return Promise.all(promises);
+}
+
+function dispatchFetch(url: string): {
+  responded: boolean;
+  response: Response | undefined;
+} {
+  let response: Response | undefined;
+  let responded = false;
+  const event = {
+    request: new Request(url),
+    respondWith(res: Response) {
+      responded = true;
+      response = res;
+    },
+  };
+  for (const listener of listeners.get('fetch') ?? []) {
+    listener(event);
+  }
+  return { responded, response };
+}
+
+function dispatchMessage(
+  data: unknown,
+  source: unknown,
+): { waitUntilPromises: Promise<unknown>[] } {
+  const waitUntilPromises: Promise<unknown>[] = [];
+  const event = {
+    data,
+    source,
+    waitUntil(p: Promise<unknown>) {
+      waitUntilPromises.push(Promise.resolve(p));
+    },
+  };
+  for (const listener of listeners.get('message') ?? []) {
+    listener(event);
+  }
+  return { waitUntilPromises };
+}
+
+async function sendCommand(
+  client: MockClient,
+  command: SwCommand,
+  timeoutMs = 10_000,
+): Promise<{ reply: SwReply; waitUntilPromises: Promise<unknown>[] }> {
+  const replyPromise = client.waitForReply(timeoutMs);
+  const { waitUntilPromises } = dispatchMessage(command, client);
+  const reply = await replyPromise;
+  if (waitUntilPromises.length > 0) {
+    await Promise.all(waitUntilPromises);
+  }
+  return { reply, waitUntilPromises };
+}
+
+async function consumeStream(response: Response): Promise<StreamResult> {
+  const reader = response.body?.getReader();
+  if (!reader) return { ok: true, data: new Uint8Array(0) };
+
+  const chunks: Uint8Array[] = [];
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(value);
+    }
+    return { ok: true, data: concatBytes(chunks) };
+  } catch (error) {
+    return { ok: false, data: concatBytes(chunks), error };
+  }
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+function splitCipherChunks(
+  fullBytes: Uint8Array,
+  headerLength: number,
+  plainChunkLengths: readonly number[],
+): { header: Uint8Array; cipherChunks: Uint8Array[] } {
+  const header = fullBytes.slice(0, headerLength);
+  const cipherChunks: Uint8Array[] = [];
+  let offset = headerLength;
+  for (const len of plainChunkLengths) {
+    const cipherLen = len + crypto_secretstream_xchacha20poly1305_ABYTES;
+    cipherChunks.push(fullBytes.slice(offset, offset + cipherLen));
+    offset += cipherLen;
+  }
+  expect(offset).toBe(fullBytes.byteLength);
+  return { header, cipherChunks };
+}
+
+function flipBit(bytes: Uint8Array, byteIndex: number, bitMask = 0x01): Uint8Array {
+  const copy = bytes.slice();
+  copy[byteIndex] ^= bitMask;
+  return copy;
+}
+
+async function encryptSymmetricFlow(
+  client: MockClient,
+  password: string,
+  plainChunks: readonly Uint8Array[],
+  filename = 'secret.enc',
+): Promise<EncryptedArtifact> {
+  const replies: SwReply[] = [];
+
+  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename });
+  replies.push(prep.reply);
+
+  const fetchResult = dispatchFetch(FILE_URL);
+  if (!fetchResult.response) {
+    throw new Error('Expected fetch handler to return a Response');
+  }
+  const streamPromise = consumeStream(fetchResult.response);
+
+  const firstReply = await sendCommand(client, {
+    cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+    password,
+    chunk: plainChunks[0],
+    last: plainChunks.length === 1,
+  });
+  replies.push(firstReply.reply);
+
+  for (let i = 1; i < plainChunks.length; i++) {
+    const next = await sendCommand(client, {
+      cmd: 'PROCEED_ENCRYPTION',
+      chunk: plainChunks[i],
+      last: i === plainChunks.length - 1,
+    });
+    replies.push(next.reply);
+  }
+
+  const stream = await streamPromise;
+  expect(stream.ok).toBe(true);
+
+  const { header, cipherChunks } = splitCipherChunks(
+    stream.data,
+    SYMMETRIC_FILE_HEADER_BYTES,
+    plainChunks.map((c) => c.byteLength),
+  );
+
+  return {
+    bytes: stream.data,
+    header,
+    cipherChunks,
+    response: fetchResult.response,
+    replies,
+  };
+}
+
+async function encryptAsymmetricFlow(
+  client: MockClient,
+  remotePublicKey: string,
+  plainChunks: readonly Uint8Array[],
+  filename = 'secret-asym.enc',
+): Promise<EncryptedArtifact> {
+  const replies: SwReply[] = [];
+
+  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename });
+  replies.push(prep.reply);
+
+  const fetchResult = dispatchFetch(FILE_URL);
+  if (!fetchResult.response) {
+    throw new Error('Expected fetch handler to return a Response');
+  }
+  const streamPromise = consumeStream(fetchResult.response);
+
+  const firstReply = await sendCommand(client, {
+    cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+    remotePublicKey,
+    chunk: plainChunks[0],
+    last: plainChunks.length === 1,
+  });
+  replies.push(firstReply.reply);
+
+  for (let i = 1; i < plainChunks.length; i++) {
+    const next = await sendCommand(client, {
+      cmd: 'PROCEED_ENCRYPTION',
+      chunk: plainChunks[i],
+      last: i === plainChunks.length - 1,
+    });
+    replies.push(next.reply);
+  }
+
+  const stream = await streamPromise;
+  expect(stream.ok).toBe(true);
+
+  const { header, cipherChunks } = splitCipherChunks(
+    stream.data,
+    ASYMMETRIC_FILE_HEADER_BYTES,
+    plainChunks.map((c) => c.byteLength),
+  );
+
+  return {
+    bytes: stream.data,
+    header,
+    cipherChunks,
+    response: fetchResult.response,
+    replies,
+  };
+}
+
+async function decryptSymmetricFlow(
+  client: MockClient,
+  password: string,
+  fileHeader: Uint8Array,
+  cipherChunks: readonly Uint8Array[],
+  filename = 'secret.txt',
+): Promise<{ replies: SwReply[]; stream: StreamResult; response: Response }> {
+  const replies: SwReply[] = [];
+
+  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename });
+  replies.push(prep.reply);
+
+  const fetchResult = dispatchFetch(FILE_URL);
+  if (!fetchResult.response) {
+    throw new Error('Expected fetch handler to return a Response');
+  }
+  const streamPromise = consumeStream(fetchResult.response);
+
+  const first = await sendCommand(client, {
+    cmd: 'INIT_SYMMETRIC_DECRYPTION',
+    password,
+    fileHeader,
+    chunk: cipherChunks[0],
+    last: cipherChunks.length === 1,
+  });
+  replies.push(first.reply);
+
+  if (first.reply === 'DECRYPTION_CONTINUE') {
+    for (let i = 1; i < cipherChunks.length; i++) {
+      const next = await sendCommand(client, {
+        cmd: 'PROCEED_DECRYPTION',
+        chunk: cipherChunks[i],
+        last: i === cipherChunks.length - 1,
+      });
+      replies.push(next.reply);
+      if (next.reply !== 'DECRYPTION_CONTINUE') break;
+    }
+  }
+
+  const stream = await streamPromise;
+  return { replies, stream, response: fetchResult.response };
+}
+
+async function decryptAsymmetricFlow(
+  client: MockClient,
+  secretKey: string,
+  fileHeader: Uint8Array,
+  cipherChunks: readonly Uint8Array[],
+  filename = 'secret.txt',
+): Promise<{ replies: SwReply[]; stream: StreamResult; response: Response }> {
+  const replies: SwReply[] = [];
+
+  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename });
+  replies.push(prep.reply);
+
+  const fetchResult = dispatchFetch(FILE_URL);
+  if (!fetchResult.response) {
+    throw new Error('Expected fetch handler to return a Response');
+  }
+  const streamPromise = consumeStream(fetchResult.response);
+
+  const first = await sendCommand(client, {
+    cmd: 'INIT_ASYMMETRIC_DECRYPTION',
+    secretKey,
+    fileHeader,
+    chunk: cipherChunks[0],
+    last: cipherChunks.length === 1,
+  });
+  replies.push(first.reply);
+
+  if (first.reply === 'DECRYPTION_CONTINUE') {
+    for (let i = 1; i < cipherChunks.length; i++) {
+      const next = await sendCommand(client, {
+        cmd: 'PROCEED_DECRYPTION',
+        chunk: cipherChunks[i],
+        last: i === cipherChunks.length - 1,
+      });
+      replies.push(next.reply);
+      if (next.reply !== 'DECRYPTION_CONTINUE') break;
+    }
+  }
+
+  const stream = await streamPromise;
+  return { replies, stream, response: fetchResult.response };
+}
+
+const SYM_PASSWORD = 'correct-horse-battery-staple-!@#';
+const SINGLE_PLAIN = encoder.encode('Top secret single-chunk payload.');
+const MULTI_PLAIN = [
+  encoder.encode('Chunk 0: header-level metadata and first bytes.'),
+  new Uint8Array(Array.from({ length: 256 }, (_, i) => i)),
+  encoder.encode('Chunk 2: final authenticated payload.'),
+] as const;
+
+let recipientKeys: { publicKey: string; secretKey: string };
+let otherKeys: { publicKey: string; secretKey: string };
+let symSingle: EncryptedArtifact;
+let symMultiA: EncryptedArtifact;
+let symMultiB: EncryptedArtifact;
+let asymSingle: EncryptedArtifact;
+let asymMultiA: EncryptedArtifact;
+let asymMultiB: EncryptedArtifact;
+
+beforeAll(async () => {
+  installMockServiceWorkerScope();
+  await import('../lib/service-worker');
+  await sodium.ready;
+
+  recipientKeys = generateAsymmetricKeys();
+  otherKeys = generateAsymmetricKeys();
+
+  const fixtureClient = createMockClient('fixture-client');
+  symSingle = await encryptSymmetricFlow(fixtureClient, SYM_PASSWORD, [SINGLE_PLAIN]);
+  symMultiA = await encryptSymmetricFlow(fixtureClient, SYM_PASSWORD, MULTI_PLAIN);
+  symMultiB = await encryptSymmetricFlow(fixtureClient, SYM_PASSWORD, MULTI_PLAIN);
+  asymSingle = await encryptAsymmetricFlow(fixtureClient, recipientKeys.publicKey, [SINGLE_PLAIN]);
+  asymMultiA = await encryptAsymmetricFlow(fixtureClient, recipientKeys.publicKey, MULTI_PLAIN);
+  asymMultiB = await encryptAsymmetricFlow(fixtureClient, recipientKeys.publicKey, MULTI_PLAIN);
+}, 30_000);
+
+afterAll(() => {
+  restoreGlobals();
+});
+
+describe('Service Worker lifecycle, fetch routing, and message validation', () => {
+  test('install calls skipWaiting and activate calls clients.claim via waitUntil', async () => {
+    skipWaitingMock.mockClear();
+    clientsClaimMock.mockClear();
+
+    await dispatchExtendable('install');
+    await dispatchExtendable('activate');
+
+    expect(skipWaitingMock).toHaveBeenCalledTimes(1);
+    expect(clientsClaimMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('fetch ignores unrelated URLs and intercepts /file with Content-Disposition header', async () => {
+    const ignored = dispatchFetch(`${ORIGIN}/index.html`);
+    expect(ignored.responded).toBe(false);
+    expect(ignored.response).toBeUndefined();
+
+    const crossOrigin = dispatchFetch('https://evil.example/file');
+    expect(crossOrigin.responded).toBe(false);
+
+    const client = createMockClient('fetch-client');
+    const prep = await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'headers.enc',
+    });
+    expect(prep.reply).toBe('ENCRYPTION_FILE_PREPARED');
+
+    const intercepted = dispatchFetch(FILE_URL);
+    expect(intercepted.responded).toBe(true);
+    expect(intercepted.response).toBeInstanceOf(Response);
+    expect(intercepted.response?.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="headers.enc"',
+    );
+
+    await intercepted.response?.body?.cancel();
+  });
+
+  test('Content-Disposition sanitizes quote/parameter injection, CRLF, path traversal, special names, and non-ASCII filenames', async () => {
+    const client = createMockClient();
+
+    const cases: Array<{ filename: string; assertHeader: (header: string) => void }> = [
+      {
+        filename: 'safe.txt"; filename="evil.exe',
+        assertHeader: (h) => {
+          expect(h).not.toContain('filename="evil.exe"');
+          expect(h).toContain("filename*=UTF-8''");
+        },
+      },
+      {
+        filename: '../../etc/passwd',
+        assertHeader: (h) => {
+          expect(h).not.toContain('../');
+          expect(h).toBe('attachment; filename="passwd"');
+        },
+      },
+      {
+        filename: '..\\..\\Windows\\System32\\cmd.exe',
+        assertHeader: (h) => {
+          expect(h).not.toContain('\\');
+          expect(h).toBe('attachment; filename="cmd.exe"');
+        },
+      },
+      {
+        filename: 'report.txt\r\nX-Injected: pwned',
+        assertHeader: (h) => {
+          expect(h).not.toContain('\r');
+          expect(h).not.toContain('\n');
+        },
+      },
+      {
+        filename: 'slaptas-failas-ąčę.txt',
+        assertHeader: (h) => {
+          expect(h).toContain('attachment; filename="slaptas-failas-___.txt"; filename*=UTF-8\'\'');
+          expect(h).toContain('%C4%85');
+        },
+      },
+      {
+        filename: '',
+        assertHeader: (h) => expect(h).toBe('attachment; filename="download"'),
+      },
+      {
+        filename: '..',
+        assertHeader: (h) => expect(h).toBe('attachment; filename="download"'),
+      },
+    ];
+
+    for (const { filename, assertHeader } of cases) {
+      await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename });
+      let fetchResult: ReturnType<typeof dispatchFetch> | undefined;
+      expect(() => {
+        fetchResult = dispatchFetch(FILE_URL);
+      }).not.toThrow();
+      const header = fetchResult?.response?.headers.get('Content-Disposition') ?? '';
+      assertHeader(header);
+      await fetchResult?.response?.body?.cancel();
+    }
+  });
+
+  test('PING and malformed/unauthenticated messages are ignored safely', async () => {
+    const client = createMockClient();
+
+    dispatchMessage({ cmd: 'PING' }, client);
+    dispatchMessage(null, client);
+    dispatchMessage(undefined, client);
+    dispatchMessage('INIT_SYMMETRIC_ENCRYPTION', client);
+    dispatchMessage(42, client);
+    dispatchMessage({}, client);
+    dispatchMessage({ cmd: 123 }, client);
+    dispatchMessage({ cmd: 'NON_EXISTENT_CMD' }, client);
+    dispatchMessage({ cmd: '__proto__' }, client);
+    dispatchMessage({ cmd: 'constructor' }, client);
+
+    dispatchMessage({ cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'a.enc' }, null);
+    dispatchMessage({ cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'a.enc' }, { id: 'only-id' });
+    dispatchMessage(
+      { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'a.enc' },
+      { postMessage: () => {} },
+    );
+
+    await Promise.resolve();
+    expect(client.replies).toEqual([]);
+  });
+
+  test('async encryption and decryption handlers register their work with event.waitUntil', async () => {
+    const client = createMockClient();
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'waituntil-sym.enc',
+    });
+    const symFetch = dispatchFetch(FILE_URL);
+    const symStreamPromise = consumeStream(symFetch.response!);
+    const symReplyPromise = client.waitForReply();
+    const { waitUntilPromises: symWaitUntil } = dispatchMessage(
+      {
+        cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+        password: SYM_PASSWORD,
+        chunk: SINGLE_PLAIN,
+        last: true,
+      },
+      client,
+    );
+    expect(await symReplyPromise).toBe('ENCRYPTION_FINISHED');
+    await symStreamPromise;
+    expect(symWaitUntil.length).toBeGreaterThan(0);
+
+    const testReplyPromise = client.waitForReply();
+    const { waitUntilPromises: testWaitUntil } = dispatchMessage(
+      {
+        cmd: 'TEST_SYMMETRIC_DECRYPTION',
+        password: SYM_PASSWORD,
+        fileHeader: symSingle.header,
+        chunk: symSingle.cipherChunks[0],
+        last: true,
+      },
+      client,
+    );
+    expect(await testReplyPromise).toBe('DECRYPTION_TEST_PASSED');
+    expect(testWaitUntil.length).toBeGreaterThan(0);
+  });
+});
+
+describe('File identification (CHECK_FILE)', () => {
+  test('identifies valid symmetric and asymmetric files', async () => {
+    const client = createMockClient();
+
+    const symRes = await sendCommand(client, {
+      cmd: 'CHECK_FILE',
+      prefix: symSingle.header.subarray(0, SIGNATURE_BYTES + 1),
+    });
+    expect(symRes.reply).toBe('SYMMETRIC_FILE');
+
+    const asymRes = await sendCommand(client, {
+      cmd: 'CHECK_FILE',
+      prefix: asymSingle.header.subarray(0, SIGNATURE_BYTES + 1),
+    });
+    expect(asymRes.reply).toBe('ASYMMETRIC_FILE');
+  });
+
+  test('rejects unknown signatures, truncated prefixes, and unsupported versions', async () => {
+    const client = createMockClient();
+
+    expect(
+      (await sendCommand(client, { cmd: 'CHECK_FILE', prefix: new Uint8Array(0) })).reply,
+    ).toBe('INVALID_FILE');
+    expect(
+      (await sendCommand(client, { cmd: 'CHECK_FILE', prefix: encoder.encode('not-encrypted') }))
+        .reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: encoder.encode(SIGNATURES.symmetric),
+        })
+      ).reply,
+    ).toBe('UNSUPPORTED_FILE_VERSION');
+
+    for (const badVersion of [0, 2, 255]) {
+      const badSym = concatBytes([
+        encoder.encode(SIGNATURES.symmetric),
+        new Uint8Array([badVersion]),
+      ]);
+      const badAsym = concatBytes([
+        encoder.encode(SIGNATURES.asymmetric),
+        new Uint8Array([badVersion]),
+      ]);
+
+      expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badSym })).reply).toBe(
+        'UNSUPPORTED_FILE_VERSION',
+      );
+      expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badAsym })).reply).toBe(
+        'UNSUPPORTED_FILE_VERSION',
+      );
+    }
+
+    const flippedSig = flipBit(symSingle.header.subarray(0, SIGNATURE_BYTES + 1), 10);
+    expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: flippedSig })).reply).toBe(
+      'INVALID_FILE',
+    );
+  });
+});
+
+describe('Symmetric encryption & decryption flow', () => {
+  test('produces exact wire format header and non-deterministic ciphertexts', () => {
+    expect(symSingle.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+    expect(symMultiA.replies).toEqual([
+      'ENCRYPTION_FILE_PREPARED',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_FINISHED',
+    ]);
+
+    expect(symSingle.header.byteLength).toBe(SYMMETRIC_FILE_HEADER_BYTES);
+    expect(decoder.decode(symSingle.header.subarray(0, SIGNATURE_BYTES))).toBe(
+      SIGNATURES.symmetric,
+    );
+    expect(symSingle.header[SIGNATURE_BYTES]).toBe(FILE_FORMAT_VERSION);
+    expect(symSingle.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="secret.enc"',
+    );
+
+    const saltA = symMultiA.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
+    const saltB = symMultiB.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
+    const streamHeaderA = symMultiA.header.subarray(
+      SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
+    );
+    const streamHeaderB = symMultiB.header.subarray(
+      SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
+    );
+
+    expect(saltA).not.toEqual(saltB);
+    expect(streamHeaderA).not.toEqual(streamHeaderB);
+    expect(symMultiA.cipherChunks[0]).not.toEqual(symMultiB.cipherChunks[0]);
+  });
+
+  test('roundtrips single-chunk and multi-chunk binary payloads losslessly', async () => {
+    const client = createMockClient();
+
+    const decSingle = await decryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      symSingle.header,
+      symSingle.cipherChunks,
+      'plain-single.txt',
+    );
+    expect(decSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decSingle.stream.ok).toBe(true);
+    expect(decSingle.stream.data).toEqual(SINGLE_PLAIN);
+    expect(decSingle.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="plain-single.txt"',
+    );
+
+    const decMulti = await decryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      symMultiA.header,
+      symMultiA.cipherChunks,
+      'plain-multi.bin',
+    );
+    expect(decMulti.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FINISHED',
+    ]);
+    expect(decMulti.stream.ok).toBe(true);
+    expect(decMulti.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+  });
+
+  test('supports empty (0-byte) files, ArrayBuffer inputs, and subarray views with non-zero byteOffset', async () => {
+    const client = createMockClient();
+
+    const emptyEnc = await encryptSymmetricFlow(client, 'empty-pass', [new Uint8Array(0)]);
+    expect(emptyEnc.cipherChunks[0].byteLength).toBe(crypto_secretstream_xchacha20poly1305_ABYTES);
+
+    const testEmpty = await sendCommand(client, {
+      cmd: 'TEST_SYMMETRIC_DECRYPTION',
+      password: 'empty-pass',
+      fileHeader: emptyEnc.header,
+      chunk: emptyEnc.cipherChunks[0],
+      last: true,
+    });
+    expect(testEmpty.reply).toBe('DECRYPTION_TEST_PASSED');
+
+    const decEmpty = await decryptSymmetricFlow(
+      client,
+      'empty-pass',
+      emptyEnc.header,
+      emptyEnc.cipherChunks,
+    );
+    expect(decEmpty.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decEmpty.stream.ok).toBe(true);
+    expect(decEmpty.stream.data.byteLength).toBe(0);
+
+    const padded = new Uint8Array(symSingle.bytes.byteLength + 16);
+    padded.fill(0xaa);
+    padded.set(symSingle.bytes, 8);
+    const headerView = padded.subarray(8, 8 + SYMMETRIC_FILE_HEADER_BYTES);
+    const chunkArrayBuffer = symSingle.cipherChunks[0].slice().buffer;
+
+    const testView = await sendCommand(client, {
+      cmd: 'TEST_SYMMETRIC_DECRYPTION',
+      password: SYM_PASSWORD,
+      fileHeader: headerView,
+      chunk: chunkArrayBuffer,
+      last: true,
+    });
+    expect(testView.reply).toBe('DECRYPTION_TEST_PASSED');
+  }, 15_000);
+
+  test('TEST_SYMMETRIC_DECRYPTION validates password and file header without opening download stream', async () => {
+    const client = createMockClient();
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: `${SYM_PASSWORD} `,
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD.toUpperCase(),
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+  });
+});
+
+describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => {
+  test('produces exact wire format header and unique KEM encapsulations', () => {
+    expect(asymSingle.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+    expect(asymMultiA.replies).toEqual([
+      'ENCRYPTION_FILE_PREPARED',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_FINISHED',
+    ]);
+
+    expect(asymSingle.header.byteLength).toBe(ASYMMETRIC_FILE_HEADER_BYTES);
+    expect(decoder.decode(asymSingle.header.subarray(0, SIGNATURE_BYTES))).toBe(
+      SIGNATURES.asymmetric,
+    );
+    expect(asymSingle.header[SIGNATURE_BYTES]).toBe(FILE_FORMAT_VERSION);
+
+    const kemA = asymMultiA.header.subarray(
+      SIGNATURE_BYTES + 1,
+      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+    );
+    const kemB = asymMultiB.header.subarray(
+      SIGNATURE_BYTES + 1,
+      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+    );
+    expect(kemA.byteLength).toBe(KEM_CIPHERTEXT_BYTES);
+    expect(kemA).not.toEqual(kemB);
+    expect(asymMultiA.cipherChunks[0]).not.toEqual(asymMultiB.cipherChunks[0]);
+  });
+
+  test('roundtrips single-chunk and multi-chunk payloads and accepts whitespace-padded keys', async () => {
+    const client = createMockClient();
+
+    const paddedPubEnc = await encryptAsymmetricFlow(
+      client,
+      `  ${recipientKeys.publicKey}\n`,
+      [SINGLE_PLAIN],
+      'padded-pub.enc',
+    );
+    expect(paddedPubEnc.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+
+    const decSingle = await decryptAsymmetricFlow(
+      client,
+      `  ${recipientKeys.secretKey}\n`,
+      paddedPubEnc.header,
+      paddedPubEnc.cipherChunks,
+      'asym-plain.txt',
+    );
+    expect(decSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decSingle.stream.ok).toBe(true);
+    expect(decSingle.stream.data).toEqual(SINGLE_PLAIN);
+
+    const decMulti = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      asymMultiA.cipherChunks,
+      'asym-multi.bin',
+    );
+    expect(decMulti.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FINISHED',
+    ]);
+    expect(decMulti.stream.ok).toBe(true);
+    expect(decMulti.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+  });
+
+  test('rejects invalid remote public keys, key confusion, off-by-one lengths, and invalid/wrong secret keys', async () => {
+    const client = createMockClient();
+    const pubLen = ml_kem1024_p384.lengths.publicKey!;
+    const secLen = ml_kem1024_p384.lengths.secretKey!;
+
+    const badPublicKeys = [
+      '',
+      '!!!not-base64!!!',
+      new Uint8Array(32).toBase64(),
+      new Uint8Array(pubLen - 1).toBase64(),
+      new Uint8Array(pubLen + 1).toBase64(),
+      recipientKeys.secretKey,
+    ];
+
+    for (const badPub of badPublicKeys) {
+      const res = await sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: badPub,
+        chunk: SINGLE_PLAIN,
+        last: true,
+      });
+      expect(res.reply).toBe('INVALID_REMOTE_PUBLIC_KEY');
+    }
+
+    const badSecretKeys = [
+      '',
+      '!!!not-base64!!!',
+      new Uint8Array(16).toBase64(),
+      new Uint8Array(secLen - 1).toBase64(),
+      new Uint8Array(secLen + 1).toBase64(),
+      recipientKeys.publicKey,
+    ];
+
+    for (const badSec of badSecretKeys) {
+      const res = await sendCommand(client, {
+        cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+        secretKey: badSec,
+        fileHeader: asymSingle.header,
+        chunk: asymSingle.cipherChunks[0],
+        last: true,
+      });
+      expect(res.reply).toBe('INVALID_SECRET_KEY');
+    }
+
+    for (const fillByte of [0x00, 0xff]) {
+      const corruptedSec = new Uint8Array(secLen).fill(fillByte).toBase64();
+      const res = await sendCommand(client, {
+        cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+        secretKey: corruptedSec,
+        fileHeader: asymSingle.header,
+        chunk: asymSingle.cipherChunks[0],
+        last: true,
+      });
+      expect(['INVALID_FILE', 'WRONG_SECRET_KEY']).toContain(res.reply);
+    }
+
+    const wrongKey = await sendCommand(client, {
+      cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+      secretKey: otherKeys.secretKey,
+      fileHeader: asymSingle.header,
+      chunk: asymSingle.cipherChunks[0],
+      last: true,
+    });
+    expect(wrongKey.reply).toBe('WRONG_SECRET_KEY');
+
+    const rightKey = await sendCommand(client, {
+      cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+      secretKey: recipientKeys.secretKey,
+      fileHeader: asymSingle.header,
+      chunk: asymSingle.cipherChunks[0],
+      last: true,
+    });
+    expect(rightKey.reply).toBe('DECRYPTION_TEST_PASSED');
+  }, 15_000);
+
+  test('rejects valid-length invalid P-384 curve points without uncaught errors', async () => {
+    const client = createMockClient();
+    const publicKeyLength = ml_kem1024_p384.lengths.publicKey;
+    if (publicKeyLength === undefined) {
+      throw new Error('Expected ml_kem1024_p384.lengths.publicKey to be defined');
+    }
+
+    const invalidCurveKeyB64 = new Uint8Array(publicKeyLength).toBase64();
+    const { waitUntilPromises } = dispatchMessage(
+      {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: invalidCurveKeyB64,
+        chunk: SINGLE_PLAIN,
+        last: true,
+      },
+      client,
+    );
+
+    let uncaughtError: unknown;
+    try {
+      await Promise.all(waitUntilPromises);
+    } catch (error) {
+      uncaughtError = error;
+    }
+
+    expect(uncaughtError).toBeUndefined();
+    expect(client.replies).toEqual(['INVALID_REMOTE_PUBLIC_KEY']);
+  });
+});
+
+describe('Cryptographic security & attack resistance', () => {
+  test('wire format independently decrypts with standard Argon2id / ML-KEM-1024-P384 -> HKDF-SHA384 -> XChaCha20-Poly1305', async () => {
+    const hkdfInfo = encoder.encode('paslaptis-hpq-file-key');
+
+    const salt = symMultiA.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
+    const symStreamHeader = symMultiA.header.subarray(
+      SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
+    );
+    const passwordKey = await argon2idAsync(SYM_PASSWORD, salt, {
+      m: 65536,
+      t: 3,
+      p: 1,
+      dkLen: 32,
+    });
+    const symFileKey = hkdf(sha384, passwordKey, undefined, hkdfInfo, 32);
+
+    const rawSymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
+      symStreamHeader,
+      passwordKey,
+    );
+    expect(
+      sodium.crypto_secretstream_xchacha20poly1305_pull(
+        rawSymState,
+        symMultiA.cipherChunks[0],
+        null,
+      ),
+    ).toBe(false);
+
+    const symState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
+      symStreamHeader,
+      symFileKey,
+    );
+    const symOut: Uint8Array[] = [];
+    for (let i = 0; i < symMultiA.cipherChunks.length; i++) {
+      const pulled = sodium.crypto_secretstream_xchacha20poly1305_pull(
+        symState,
+        symMultiA.cipherChunks[i],
+        null,
+      );
+      expect(pulled).not.toBe(false);
+      if (!pulled) throw new Error('Expected valid symmetric chunk');
+      const expectedTag =
+        i === symMultiA.cipherChunks.length - 1
+          ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
+          : sodium.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+      expect(pulled.tag).toBe(expectedTag);
+      symOut.push(pulled.message);
+    }
+    expect(concatBytes(symOut)).toEqual(concatBytes(MULTI_PLAIN));
+
+    const kemCt = asymMultiA.header.subarray(
+      SIGNATURE_BYTES + 1,
+      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+    );
+    const asymStreamHeader = asymMultiA.header.subarray(
+      ASYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
+    );
+    const secretKeyBytes = Uint8Array.fromBase64(recipientKeys.secretKey);
+    const sharedSecret = ml_kem1024_p384.decapsulate(kemCt, secretKeyBytes);
+    const asymFileKey = hkdf(sha384, sharedSecret, undefined, hkdfInfo, 32);
+
+    const rawAsymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
+      asymStreamHeader,
+      sharedSecret.subarray(0, 32),
+    );
+    expect(
+      sodium.crypto_secretstream_xchacha20poly1305_pull(
+        rawAsymState,
+        asymMultiA.cipherChunks[0],
+        null,
+      ),
+    ).toBe(false);
+
+    const asymState = sodium.crypto_secretstream_xchacha20poly1305_init_pull(
+      asymStreamHeader,
+      asymFileKey,
+    );
+    const asymOut: Uint8Array[] = [];
+    for (let i = 0; i < asymMultiA.cipherChunks.length; i++) {
+      const pulled = sodium.crypto_secretstream_xchacha20poly1305_pull(
+        asymState,
+        asymMultiA.cipherChunks[i],
+        null,
+      );
+      expect(pulled).not.toBe(false);
+      if (!pulled) throw new Error('Expected valid asymmetric chunk');
+      const expectedTag =
+        i === asymMultiA.cipherChunks.length - 1
+          ? sodium.crypto_secretstream_xchacha20poly1305_TAG_FINAL
+          : sodium.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+      expect(pulled.tag).toBe(expectedTag);
+      asymOut.push(pulled.message);
+    }
+    expect(concatBytes(asymOut)).toEqual(concatBytes(MULTI_PLAIN));
+  });
+
+  test('ensures plaintext confidentiality and per-chunk nonce ratcheting for identical blocks', async () => {
+    const client = createMockClient();
+    const zeroBlock = new Uint8Array(1024);
+    const repeatedPattern = encoder.encode('CONFIDENTIAL-MARKER-'.repeat(32));
+
+    const enc = await encryptAsymmetricFlow(client, recipientKeys.publicKey, [
+      zeroBlock,
+      zeroBlock,
+      repeatedPattern,
+    ]);
+
+    expect(enc.cipherChunks[0]).not.toEqual(enc.cipherChunks[1]);
+
+    expect(enc.cipherChunks[0].some((b) => b !== 0)).toBe(true);
+    expect(enc.cipherChunks[0].subarray(0, 32)).not.toEqual(enc.cipherChunks[0].subarray(32, 64));
+
+    const markerBytes = encoder.encode('CONFIDENTIAL-MARKER-');
+    const cipherText = enc.cipherChunks[2];
+    let foundMarker = false;
+    for (let i = 0; i <= cipherText.byteLength - markerBytes.byteLength; i++) {
+      let match = true;
+      for (let j = 0; j < markerBytes.byteLength; j++) {
+        if (cipherText[i + j] !== markerBytes[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        foundMarker = true;
+        break;
+      }
+    }
+    expect(foundMarker).toBe(false);
+  });
+
+  test('enforces hybrid KEM security: replacing either ML-KEM-1024 or P-384 ciphertext component breaks decryption', async () => {
+    const client = createMockClient();
+    const kemStart = SIGNATURE_BYTES + 1;
+    const p384Start = kemStart + ML_KEM_1024_CT_BYTES;
+    const kemEnd = kemStart + KEM_CIPHERTEXT_BYTES;
+
+    const swappedMlKemHeader = asymMultiA.header.slice();
+    swappedMlKemHeader.set(asymMultiB.header.subarray(kemStart, p384Start), kemStart);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: swappedMlKemHeader,
+          chunk: asymMultiA.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    const swappedP384Header = asymMultiA.header.slice();
+    swappedP384Header.set(asymMultiB.header.subarray(p384Start, kemEnd), p384Start);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: swappedP384Header,
+          chunk: asymMultiA.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+  });
+
+  test('rejects ciphertext bit-flips (tag byte, body, Poly1305 MAC) in single-chunk and multi-chunk streams', async () => {
+    const client = createMockClient();
+
+    for (const pos of [
+      0,
+      Math.floor(symSingle.cipherChunks[0].byteLength / 2),
+      symSingle.cipherChunks[0].byteLength - 1,
+    ]) {
+      const tampered = flipBit(symSingle.cipherChunks[0], pos);
+      expect(
+        (
+          await sendCommand(client, {
+            cmd: 'TEST_SYMMETRIC_DECRYPTION',
+            password: SYM_PASSWORD,
+            fileHeader: symSingle.header,
+            chunk: tampered,
+            last: true,
+          })
+        ).reply,
+      ).toBe('WRONG_PASSWORD');
+    }
+
+    const decTamperedSingle = await decryptSymmetricFlow(client, SYM_PASSWORD, symSingle.header, [
+      flipBit(symSingle.cipherChunks[0], symSingle.cipherChunks[0].byteLength - 1),
+    ]);
+    expect(decTamperedSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(decTamperedSingle.stream.ok).toBe(false);
+    expect(decTamperedSingle.stream.data.byteLength).toBe(0);
+
+    for (const pos of [
+      0,
+      Math.floor(asymSingle.cipherChunks[0].byteLength / 2),
+      asymSingle.cipherChunks[0].byteLength - 1,
+    ]) {
+      const tampered = flipBit(asymSingle.cipherChunks[0], pos);
+      expect(
+        (
+          await sendCommand(client, {
+            cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+            secretKey: recipientKeys.secretKey,
+            fileHeader: asymSingle.header,
+            chunk: tampered,
+            last: true,
+          })
+        ).reply,
+      ).toBe('WRONG_SECRET_KEY');
+    }
+
+    const tamperedMidAsym = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [
+        asymMultiA.cipherChunks[0],
+        flipBit(asymMultiA.cipherChunks[1], 10),
+        asymMultiA.cipherChunks[2],
+      ],
+    );
+    expect(tamperedMidAsym.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(tamperedMidAsym.stream.ok).toBe(false);
+
+    const tamperedFinalSym = await decryptSymmetricFlow(client, SYM_PASSWORD, symMultiA.header, [
+      symMultiA.cipherChunks[0],
+      symMultiA.cipherChunks[1],
+      flipBit(symMultiA.cipherChunks[2], symMultiA.cipherChunks[2].byteLength - 1),
+    ]);
+    expect(tamperedFinalSym.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(tamperedFinalSym.stream.ok).toBe(false);
+  }, 15_000);
+
+  test('rejects header tampering (signature, version, salt, KEM ciphertext, P-384 point, stream nonce, length, cross-mode)', async () => {
+    const client = createMockClient();
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: flipBit(symSingle.header, 5),
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    const badVersionSymHeader = symSingle.header.slice();
+    badVersionSymHeader[SIGNATURE_BYTES] = 2;
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: badVersionSymHeader,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: flipBit(asymSingle.header, 0),
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: new Uint8Array(0),
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    const badSaltHeader = flipBit(symSingle.header, SIGNATURE_BYTES + 1);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: badSaltHeader,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+
+    const badSymNonce = flipBit(symSingle.header, SYMMETRIC_FILE_HEADER_BYTES - 1);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: badSymNonce,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+
+    const badMlKemHeader = flipBit(asymSingle.header, SIGNATURE_BYTES + 1 + 10);
+    const mlKemReply = (
+      await sendCommand(client, {
+        cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+        secretKey: recipientKeys.secretKey,
+        fileHeader: badMlKemHeader,
+        chunk: asymSingle.cipherChunks[0],
+        last: true,
+      })
+    ).reply;
+    expect(['WRONG_SECRET_KEY', 'INVALID_FILE']).toContain(mlKemReply);
+
+    const badP384Header = asymSingle.header.slice();
+    badP384Header.fill(
+      0xff,
+      SIGNATURE_BYTES + 1 + ML_KEM_1024_CT_BYTES,
+      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+    );
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: badP384Header,
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    const badAsymNonce = flipBit(asymSingle.header, ASYMMETRIC_FILE_HEADER_BYTES - 1);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: badAsymNonce,
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymSingle.header.subarray(0, ASYMMETRIC_FILE_HEADER_BYTES - 1),
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: concatBytes([symSingle.header, new Uint8Array([0])]),
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: symSingle.header,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: asymSingle.header,
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+  }, 15_000);
+
+  test('fails closed with zero plaintext leaked on INIT_*_DECRYPTION key or header errors', async () => {
+    const client = createMockClient();
+
+    const wrongPassDec = await decryptSymmetricFlow(
+      client,
+      'definitely-wrong-password',
+      symSingle.header,
+      symSingle.cipherChunks,
+    );
+    expect(wrongPassDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(wrongPassDec.stream.ok).toBe(false);
+    expect(wrongPassDec.stream.data.byteLength).toBe(0);
+
+    const badHeaderSym = await decryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      asymSingle.header,
+      symSingle.cipherChunks,
+    );
+    expect(badHeaderSym.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_FILE']);
+    expect(badHeaderSym.stream.ok).toBe(false);
+    expect(badHeaderSym.stream.data.byteLength).toBe(0);
+
+    const invalidSecDec = await decryptAsymmetricFlow(
+      client,
+      'not-a-valid-key',
+      asymSingle.header,
+      asymSingle.cipherChunks,
+    );
+    expect(invalidSecDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_SECRET_KEY']);
+    expect(invalidSecDec.stream.ok).toBe(false);
+    expect(invalidSecDec.stream.data.byteLength).toBe(0);
+
+    const wrongSecDec = await decryptAsymmetricFlow(
+      client,
+      otherKeys.secretKey,
+      asymSingle.header,
+      asymSingle.cipherChunks,
+    );
+    expect(wrongSecDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(wrongSecDec.stream.ok).toBe(false);
+    expect(wrongSecDec.stream.data.byteLength).toBe(0);
+
+    const badP384Header = asymSingle.header.slice();
+    badP384Header.fill(
+      0xff,
+      SIGNATURE_BYTES + 1 + ML_KEM_1024_CT_BYTES,
+      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+    );
+    const badP384Dec = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      badP384Header,
+      asymSingle.cipherChunks,
+    );
+    expect(badP384Dec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_FILE']);
+    expect(badP384Dec.stream.ok).toBe(false);
+    expect(badP384Dec.stream.data.byteLength).toBe(0);
+  }, 15_000);
+
+  test('prevents chunk reordering, replay, truncation, extension, boundary shifts, and cross-file splicing attacks', async () => {
+    const client = createMockClient();
+
+    const reordered = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[2], asymMultiA.cipherChunks[1]],
+    );
+    expect(reordered.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(reordered.stream.ok).toBe(false);
+
+    const replayed = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[2]],
+    );
+    expect(replayed.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(replayed.stream.ok).toBe(false);
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymMultiA.header,
+          chunk: asymMultiA.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    const truncatedFirstInit = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [asymMultiA.cipherChunks[0]],
+    );
+    expect(truncatedFirstInit.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(truncatedFirstInit.stream.ok).toBe(false);
+    expect(truncatedFirstInit.stream.data.byteLength).toBe(0);
+
+    const truncatedMidStream = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[1]],
+    );
+    expect(truncatedMidStream.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(truncatedMidStream.stream.ok).toBe(false);
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymSingle.header,
+          chunk: asymSingle.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename: 'ext.txt' });
+    const extFetch = dispatchFetch(FILE_URL);
+    const extStreamPromise = consumeStream(extFetch.response!);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymMultiA.header,
+          chunk: asymMultiA.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_CONTINUE');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'PROCEED_DECRYPTION',
+          chunk: asymMultiA.cipherChunks[1],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_CONTINUE');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'PROCEED_DECRYPTION',
+          chunk: asymMultiA.cipherChunks[2],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_FAILED');
+    expect((await extStreamPromise).ok).toBe(false);
+
+    const shiftedChunk0 = concatBytes([
+      asymMultiA.cipherChunks[0],
+      asymMultiA.cipherChunks[1].subarray(0, 1),
+    ]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymMultiA.header,
+          chunk: shiftedChunk0,
+          last: false,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: asymSingle.header,
+          chunk: asymSingle.cipherChunks[0].subarray(0, asymSingle.cipherChunks[0].byteLength - 1),
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    const splicedAsym = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymMultiA.header,
+      [asymMultiA.cipherChunks[0], asymMultiB.cipherChunks[1], asymMultiA.cipherChunks[2]],
+    );
+    expect(splicedAsym.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(splicedAsym.stream.ok).toBe(false);
+
+    const splicedSym = await decryptSymmetricFlow(client, SYM_PASSWORD, symMultiA.header, [
+      symMultiA.cipherChunks[0],
+      symMultiB.cipherChunks[1],
+      symMultiA.cipherChunks[2],
+    ]);
+    expect(splicedSym.replies).toEqual([
+      'DECRYPTION_FILE_PREPARED',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FAILED',
+    ]);
+    expect(splicedSym.stream.ok).toBe(false);
+  }, 15_000);
+
+  test('handles truncated chunks (< ABYTES) and password edge cases (null bytes, >72B length, Unicode NFC vs NFD, empty)', async () => {
+    const client = createMockClient();
+
+    for (const len of [0, 5, crypto_secretstream_xchacha20poly1305_ABYTES - 1]) {
+      expect(
+        (
+          await sendCommand(client, {
+            cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+            secretKey: recipientKeys.secretKey,
+            fileHeader: asymSingle.header,
+            chunk: new Uint8Array(len),
+            last: true,
+          })
+        ).reply,
+      ).toBe('WRONG_SECRET_KEY');
+    }
+
+    const nullPassEnc = await encryptSymmetricFlow(client, 'pass\0suffix', [SINGLE_PLAIN]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: 'pass',
+          fileHeader: nullPassEnc.header,
+          chunk: nullPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: 'pass\0suffix',
+          fileHeader: nullPassEnc.header,
+          chunk: nullPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+
+    const longPrefix = 'A'.repeat(100);
+    const longPassEnc = await encryptSymmetricFlow(client, `${longPrefix}1`, [SINGLE_PLAIN]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: `${longPrefix}2`,
+          fileHeader: longPassEnc.header,
+          chunk: longPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: `${longPrefix}1`,
+          fileHeader: longPassEnc.header,
+          chunk: longPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+
+    const nfcPass = 'slapta\u017eodis-\u00e9-\u{1F510}';
+    const nfdPass = 'slapta\u017eodis-e\u0301-\u{1F510}';
+    const unicodeEnc = await encryptSymmetricFlow(client, nfcPass, [SINGLE_PLAIN]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: nfdPass,
+          fileHeader: unicodeEnc.header,
+          chunk: unicodeEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: nfcPass,
+          fileHeader: unicodeEnc.header,
+          chunk: unicodeEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+
+    const emptyPassEnc = await encryptSymmetricFlow(client, '', [SINGLE_PLAIN]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: ' ',
+          fileHeader: emptyPassEnc.header,
+          chunk: emptyPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: '',
+          fileHeader: emptyPassEnc.header,
+          chunk: emptyPassEnc.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+  }, 20_000);
+
+  test('clears session stream state on completion and failure so stale key state cannot be reused', async () => {
+    const client = createMockClient();
+
+    const failed = await decryptAsymmetricFlow(client, otherKeys.secretKey, asymSingle.header, [
+      asymSingle.cipherChunks[0],
+    ]);
+    expect(failed.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(() =>
+      dispatchMessage(
+        { cmd: 'PROCEED_DECRYPTION', chunk: asymSingle.cipherChunks[0], last: true },
+        client,
+      ),
+    ).toThrow('Secret stream is not initialized');
+
+    await encryptAsymmetricFlow(client, recipientKeys.publicKey, [SINGLE_PLAIN]);
+    expect(() =>
+      dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: SINGLE_PLAIN, last: true }, client),
+    ).toThrow('Secret stream is not initialized');
+
+    const cleanDec = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      asymSingle.header,
+      asymSingle.cipherChunks,
+    );
+    expect(cleanDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(cleanDec.stream.ok).toBe(true);
+    expect(cleanDec.stream.data).toEqual(SINGLE_PLAIN);
+  }, 15_000);
+});

@@ -1,7 +1,7 @@
 /// <reference lib="WebWorker" />
 
 import sodium, { type StateAddress } from 'libsodium-wrappers-sumo';
-import { after } from './utils';
+import { after, toBytes } from './utils';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   FILE_FORMAT_VERSION,
@@ -57,7 +57,7 @@ scope.addEventListener('fetch', (event) => {
 
   const res = new Response(stream, {
     headers: {
-      'Content-Disposition': `attachment; filename="${session.filename}"`,
+      'Content-Disposition': contentDisposition(session.filename),
     },
   });
 
@@ -83,11 +83,12 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
   switch (command.cmd) {
     case 'INIT_ASYMMETRIC_ENCRYPTION':
       return after(CHUNK_DELAY_MS, () => {
-        initAssymetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
+        initAsymetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
       });
     case 'INIT_SYMMETRIC_ENCRYPTION':
-      void initSymmetricEncryption(client, command.password, command.chunk, command.last);
-      return;
+      return after(CHUNK_DELAY_MS, () =>
+        initSymmetricEncryption(client, command.password, command.chunk, command.last),
+      );
     case 'PROCEED_ENCRYPTION':
       proceedEncryption(client, command.chunk, command.last);
       return;
@@ -174,7 +175,7 @@ function streamTag(last: boolean): number {
 function sealChunk(chunk: Binary, last: boolean): Uint8Array {
   return sodium.crypto_secretstream_xchacha20poly1305_push(
     streamState(),
-    bytes(chunk),
+    toBytes(chunk),
     null,
     streamTag(last),
   );
@@ -188,13 +189,14 @@ function writeCipherChunk(client: Client, chunk: Binary, last: boolean, copy: bo
   if (last) {
     controller.close();
     session.controller = undefined;
+    session.state = undefined;
     post(client, 'ENCRYPTION_FINISHED');
     return;
   }
 
   post(client, 'ENCRYPTION_CONTINUE');
 }
-function initAssymetricEncryption(
+function initAsymetricEncryption(
   client: Client,
   remotePublicKeyBY64: string,
   chunk: Binary,
@@ -207,7 +209,15 @@ function initAssymetricEncryption(
     return;
   }
 
-  const { cipherText, sharedSecret } = ml_kem1024_p384.encapsulate(remotePublicKey);
+  let encapsulated: { cipherText: Uint8Array; sharedSecret: Uint8Array };
+  try {
+    encapsulated = ml_kem1024_p384.encapsulate(remotePublicKey);
+  } catch {
+    post(client, 'INVALID_REMOTE_PUBLIC_KEY');
+    return;
+  }
+
+  const { cipherText, sharedSecret } = encapsulated;
   const fileKey = deriveFileKey(sharedSecret);
 
   const { state, header } = sodium.crypto_secretstream_xchacha20poly1305_init_push(fileKey);
@@ -226,7 +236,7 @@ async function initSymmetricEncryption(
   password: string,
   chunk: Binary,
   last: boolean,
-): Promise<void> {
+) {
   const salt = randomBytes(SALTBYTES);
   const passwordKey = await deriveKeyFromPassword(password, salt);
 
@@ -250,7 +260,7 @@ function proceedEncryption(client: Client, chunk: Binary, last: boolean): void {
 type StreamOpening = { state: StateAddress; error?: never } | { state?: never; error: SwReply };
 
 function checkFile(client: Client, prefix: Binary): void {
-  const data = bytes(prefix);
+  const data = toBytes(prefix);
 
   const kind = fileKindOf(data.subarray(0, SIGNATURE_BYTES));
   if (!kind) {
@@ -270,7 +280,7 @@ function readFileHeader(
   fileHeader: Binary,
   kind: FileKind,
 ): { keyMaterial: Uint8Array; streamHeader: Uint8Array } | undefined {
-  const data = bytes(fileHeader);
+  const data = toBytes(fileHeader);
   const size = kind === 'symmetric' ? SYMMETRIC_FILE_HEADER_BYTES : ASYMMETRIC_FILE_HEADER_BYTES;
 
   if (data.length !== size) return;
@@ -316,7 +326,7 @@ function openAsymmetricStream(secretKeyB64: string, fileHeader: Binary): StreamO
 function openChunk(state: StateAddress, chunk: Binary, last: boolean): Uint8Array | undefined {
   let result: { message: Uint8Array; tag: number } | false;
   try {
-    result = sodium.crypto_secretstream_xchacha20poly1305_pull(state, bytes(chunk), null);
+    result = sodium.crypto_secretstream_xchacha20poly1305_pull(state, toBytes(chunk), null);
   } catch {
     return;
   }
@@ -447,13 +457,59 @@ function clientFrom(event: ExtendableMessageEvent): Client | null {
   return null;
 }
 
-function bytes(data: Binary): Uint8Array {
-  return new Uint8Array(data);
-}
-
 function fileKindOf(signature: Uint8Array): FileKind | undefined {
   const decoded = decoder.decode(signature);
   if (decoded === SIGNATURES.symmetric) return 'symmetric';
   if (decoded === SIGNATURES.asymmetric) return 'asymmetric';
   return undefined;
+}
+
+function isControlChar(code: number): boolean {
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+}
+
+function sanitizeFilename(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw) return 'download';
+
+  let withoutControls = '';
+  for (const ch of raw) {
+    if (!isControlChar(ch.charCodeAt(0))) withoutControls += ch;
+  }
+
+  const base =
+    withoutControls
+      .split(/[/\\]+/)
+      .filter(Boolean)
+      .at(-1)
+      ?.trim() ?? '';
+  if (!base || base === '.' || base === '..') return 'download';
+  return base;
+}
+
+function encodeRFC5987(value: string): string {
+  const RFC5987_ATTR_CHAR = /^[A-Za-z0-9!#$&+\-.^_`|~]$/;
+
+  let out = '';
+  for (const byte of encoder.encode(value)) {
+    const ch = String.fromCharCode(byte);
+    out += RFC5987_ATTR_CHAR.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
+
+function contentDisposition(raw: unknown): string {
+  const safeName = sanitizeFilename(raw);
+  let asciiFallback = '';
+  for (const ch of safeName) {
+    const code = ch.charCodeAt(0);
+    const isSafeQuotedAscii =
+      code >= 0x20 && code <= 0x7e && ch !== '"' && ch !== '\\' && ch !== ';';
+    asciiFallback += isSafeQuotedAscii ? ch : '_';
+  }
+
+  if (asciiFallback === safeName) {
+    return `attachment; filename="${asciiFallback}"`;
+  }
+
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeRFC5987(safeName)}`;
 }
