@@ -2,5 +2,10 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "trailingComma": "all",
   "singleQuote": true,
-  "ignorePatterns": []
+  "ignorePatterns": [],
+  "sortTailwindcss": {
+    "stylesheet": "./path/to/stylesheet.css",
+    "functions": ["clsx", "cn"],
+    "preserveWhitespace": true
+  }
 }
