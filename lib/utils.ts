@@ -47,14 +47,6 @@ export function startFileDownload(
   }, 200);
 }
 
-export function passwordEntropy(password: string) {
-  if (!password) return 0;
-
-  let pool = 0;
-  if (/[a-z]/.test(password)) pool += 26;
-  if (/[A-Z]/.test(password)) pool += 26;
-  if (/[0-9]/.test(password)) pool += 10;
-  if (/[^a-zA-Z0-9]/.test(password)) pool += 33;
-
-  return password.length * Math.log2(pool);
+async function waitUntilWorkerReady() {
+  await navigator.serviceWorker.ready;
 }

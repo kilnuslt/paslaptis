@@ -3,6 +3,7 @@
 import { after, toBytes } from './utils';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
+  CHUNK_DELAY_MS,
   FILE_FORMAT_VERSION,
   SALTBYTES,
   SIGNATURE_BYTES,
@@ -39,8 +40,6 @@ const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 const downloadPrefix = `${scope.location.origin}/file`;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-const CHUNK_DELAY_MS = 500;
 
 const session: Session = {};
 
@@ -102,10 +101,10 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
       proceedEncryption(client, command.chunk, command.last);
       return;
     case 'PREPARE_FILE_NAME_ENCRYPTION':
-      assignFilename(client, command.filename, 'ENCRYPTION_FILE_PREPARED');
+      prepareFileName(client, command.filename, 'FILE_PREPARED_ENCRYPTION');
       return;
     case 'PREPARE_FILE_NAME_DECRYPTION':
-      assignFilename(client, command.filename, 'DECRYPTION_FILE_PREPARED');
+      prepareFileName(client, command.filename, 'FILE_PREPARED_DECRYPTION');
       return;
     case 'CHECK_FILE':
       checkFile(client, command.prefix);
@@ -169,10 +168,10 @@ function streamState<D extends 'push' | 'pull'>(
   return state as Extract<StreamState, { direction: D }>;
 }
 
-function assignFilename(
+function prepareFileName(
   client: Client,
   filename: string,
-  reply: 'ENCRYPTION_FILE_PREPARED' | 'DECRYPTION_FILE_PREPARED',
+  reply: 'FILE_PREPARED_ENCRYPTION' | 'FILE_PREPARED_DECRYPTION',
 ): void {
   session.filename = filename;
   post(client, reply);
