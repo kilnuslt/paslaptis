@@ -6,7 +6,11 @@ import { sha384 } from '@noble/hashes/sha2.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
+  ENCRYPTED_FILE_EXTENSION,
+  FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
+  FILE_FORMAT_VERSION_BYTES,
+  FILE_PREFIX_BYTES,
   KEM_CIPHERTEXT_BYTES,
   SALTBYTES,
   SIGNATURE_BYTES,
@@ -33,6 +37,7 @@ import type { SwCommand, SwReply } from '@/types/sw.types';
 const ORIGIN = 'https://paslaptis.test';
 const FILE_URL = `${ORIGIN}/file`;
 const ML_KEM_1024_CT_BYTES = 1568;
+const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -283,7 +288,7 @@ async function encryptSymmetricFlow(
   client: MockClient,
   password: string,
   plainChunks: readonly Uint8Array[],
-  filename = 'secret.enc',
+  filename = 'secret.txt',
 ): Promise<EncryptedArtifact> {
   const replies: SwReply[] = [];
 
@@ -335,7 +340,7 @@ async function encryptAsymmetricFlow(
   client: MockClient,
   remotePublicKey: string,
   plainChunks: readonly Uint8Array[],
-  filename = 'secret-asym.enc',
+  filename = 'secret-asym.bin',
 ): Promise<EncryptedArtifact> {
   const replies: SwReply[] = [];
 
@@ -388,11 +393,15 @@ async function decryptSymmetricFlow(
   password: string,
   fileHeader: Uint8Array,
   cipherChunks: readonly Uint8Array[],
-  filename = 'secret.txt',
+  filename = 'secret.pslpts',
 ): Promise<{ replies: SwReply[]; stream: StreamResult; response: Response }> {
   const replies: SwReply[] = [];
 
-  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename });
+  const prep = await sendCommand(client, {
+    cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+    filename,
+    prefix: fileHeader.subarray(0, FILE_PREFIX_BYTES),
+  });
   replies.push(prep.reply);
 
   const fetchResult = dispatchFetch(FILE_URL);
@@ -431,11 +440,15 @@ async function decryptAsymmetricFlow(
   secretKey: string,
   fileHeader: Uint8Array,
   cipherChunks: readonly Uint8Array[],
-  filename = 'secret.txt',
+  filename = 'secret-asym.pslpts',
 ): Promise<{ replies: SwReply[]; stream: StreamResult; response: Response }> {
   const replies: SwReply[] = [];
 
-  const prep = await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename });
+  const prep = await sendCommand(client, {
+    cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+    filename,
+    prefix: fileHeader.subarray(0, FILE_PREFIX_BYTES),
+  });
   replies.push(prep.reply);
 
   const fetchResult = dispatchFetch(FILE_URL);
@@ -529,15 +542,15 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
     const client = createMockClient('fetch-client');
     const prep = await sendCommand(client, {
       cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
-      filename: 'headers.enc',
+      filename: 'headers.txt',
     });
-    expect(prep.reply).toBe('ENCRYPTION_FILE_PREPARED');
+    expect(prep.reply).toBe('FILE_PREPARED_ENCRYPTION');
 
     const intercepted = dispatchFetch(FILE_URL);
     expect(intercepted.responded).toBe(true);
     expect(intercepted.response).toBeInstanceOf(Response);
     expect(intercepted.response?.headers.get('Content-Disposition')).toBe(
-      'attachment; filename="headers.enc"',
+      `attachment; filename="headers${ENCRYPTED_FILE_EXTENSION}"`,
     );
 
     await intercepted.response?.body?.cancel();
@@ -558,14 +571,14 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
         filename: '../../etc/passwd',
         assertHeader: (h) => {
           expect(h).not.toContain('../');
-          expect(h).toBe('attachment; filename="passwd"');
+          expect(h).toBe('attachment; filename="passwd.pslpts"');
         },
       },
       {
         filename: '..\\..\\Windows\\System32\\cmd.exe',
         assertHeader: (h) => {
           expect(h).not.toContain('\\');
-          expect(h).toBe('attachment; filename="cmd.exe"');
+          expect(h).toBe('attachment; filename="cmd.pslpts"');
         },
       },
       {
@@ -578,17 +591,19 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
       {
         filename: 'slaptas-failas-ąčę.txt',
         assertHeader: (h) => {
-          expect(h).toContain('attachment; filename="slaptas-failas-___.txt"; filename*=UTF-8\'\'');
+          expect(h).toContain(
+            'attachment; filename="slaptas-failas-___.pslpts"; filename*=UTF-8\'\'',
+          );
           expect(h).toContain('%C4%85');
         },
       },
       {
         filename: '',
-        assertHeader: (h) => expect(h).toBe('attachment; filename="download"'),
+        assertHeader: (h) => expect(h).toBe('attachment; filename="download.pslpts"'),
       },
       {
         filename: '..',
-        assertHeader: (h) => expect(h).toBe('attachment; filename="download"'),
+        assertHeader: (h) => expect(h).toBe('attachment; filename="download.pslpts"'),
       },
     ];
 
@@ -612,18 +627,19 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
         // RFC 8187 Section 3.2.3 example characters
         filename: '£ and € rates.txt',
         expected:
-          'attachment; filename="_ and _ rates.txt"; filename*=UTF-8\'\'%C2%A3%20and%20%E2%82%AC%20rates.txt',
+          'attachment; filename="_ and _ rates.pslpts"; filename*=UTF-8\'\'%C2%A3%20and%20%E2%82%AC%20rates.pslpts',
       },
       {
         // All RFC 8187 attr-char symbols stay unencoded; *, ', %, (, ), and spaces are percent-encoded
         filename: "!#$&+-.^_`|~*'%( )ą.txt",
         expected:
-          "attachment; filename=\"!#$&+-.^_`|~*'%( )_.txt\"; filename*=UTF-8''!#$&+-.^_`|~%2A%27%25%28%20%29%C4%85.txt",
+          "attachment; filename=\"!#$&+-.^_`|~*'%( )_.pslpts\"; filename*=UTF-8''!#$&+-.^_`|~%2A%27%25%28%20%29%C4%85.pslpts",
       },
       {
         // 4-byte UTF-8 emoji and lone UTF-16 surrogate (replaced with U+FFFD per WHATWG UTF-8 encoding)
         filename: '🔐\uD800.enc',
-        expected: 'attachment; filename="__.enc"; filename*=UTF-8\'\'%F0%9F%94%90%EF%BF%BD.enc',
+        expected:
+          'attachment; filename="__.pslpts"; filename*=UTF-8\'\'%F0%9F%94%90%EF%BF%BD.pslpts',
       },
     ];
 
@@ -699,24 +715,39 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
   });
 });
 
-describe('File identification (CHECK_FILE)', () => {
+describe('File identification (CHECK_FILE) and header extension metadata', () => {
+  test('exports expected header byte constants', () => {
+    expect(FILE_FORMAT_VERSION_BYTES).toBe(1);
+    expect(FILE_EXTENSION_BYTES).toBe(16);
+    expect(FILE_PREFIX_BYTES).toBe(
+      SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_EXTENSION_BYTES,
+    );
+    expect(FILE_PREFIX_BYTES).toBe(81);
+    expect(SYMMETRIC_FILE_HEADER_BYTES).toBe(FILE_PREFIX_BYTES + SALTBYTES + STREAM_HEADER_BYTES);
+    expect(SYMMETRIC_FILE_HEADER_BYTES).toBe(113);
+    expect(ASYMMETRIC_FILE_HEADER_BYTES).toBe(
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES + STREAM_HEADER_BYTES,
+    );
+    expect(ASYMMETRIC_FILE_HEADER_BYTES).toBe(1762);
+  });
+
   test('identifies valid symmetric and asymmetric files', async () => {
     const client = createMockClient();
 
     const symRes = await sendCommand(client, {
       cmd: 'CHECK_FILE',
-      prefix: symSingle.header.subarray(0, SIGNATURE_BYTES + 1),
+      prefix: symSingle.header.subarray(0, FILE_PREFIX_BYTES),
     });
     expect(symRes.reply).toBe('SYMMETRIC_FILE');
 
     const asymRes = await sendCommand(client, {
       cmd: 'CHECK_FILE',
-      prefix: asymSingle.header.subarray(0, SIGNATURE_BYTES + 1),
+      prefix: asymSingle.header.subarray(0, FILE_PREFIX_BYTES),
     });
     expect(asymRes.reply).toBe('ASYMMETRIC_FILE');
   });
 
-  test('rejects unknown signatures, truncated prefixes, and unsupported versions', async () => {
+  test('rejects unknown signatures, truncated prefixes, unsupported versions, and malformed extension slots', async () => {
     const client = createMockClient();
 
     expect(
@@ -736,14 +767,34 @@ describe('File identification (CHECK_FILE)', () => {
       ).reply,
     ).toBe('UNSUPPORTED_FILE_VERSION');
 
+    // Truncated before full FILE_PREFIX_BYTES (missing or partial extension slot)
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: symSingle.header.subarray(0, SIGNATURE_BYTES + 1),
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: symSingle.header.subarray(0, FILE_PREFIX_BYTES - 1),
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
     for (const badVersion of [0, 2, 255]) {
       const badSym = concatBytes([
         encoder.encode(SIGNATURES.symmetric),
         new Uint8Array([badVersion]),
+        new Uint8Array(FILE_EXTENSION_BYTES),
       ]);
       const badAsym = concatBytes([
         encoder.encode(SIGNATURES.asymmetric),
         new Uint8Array([badVersion]),
+        new Uint8Array(FILE_EXTENSION_BYTES),
       ]);
 
       expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badSym })).reply).toBe(
@@ -754,18 +805,195 @@ describe('File identification (CHECK_FILE)', () => {
       );
     }
 
-    const flippedSig = flipBit(symSingle.header.subarray(0, SIGNATURE_BYTES + 1), 10);
+    const flippedSig = flipBit(symSingle.header.subarray(0, FILE_PREFIX_BYTES), 10);
     expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: flippedSig })).reply).toBe(
       'INVALID_FILE',
     );
+
+    // Dirty non-zero padding after NUL terminator in extension slot
+    const dirtyPadding = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
+    dirtyPadding[FILE_PREFIX_BYTES - 1] = 0x01;
+    expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: dirtyPadding })).reply).toBe(
+      'INVALID_FILE',
+    );
+
+    // Invalid UTF-8 bytes in extension slot
+    const badUtf8 = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
+    badUtf8.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
+    badUtf8[FILE_EXTENSION_START] = 0xff;
+    badUtf8[FILE_EXTENSION_START + 1] = 0xfe;
+    expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badUtf8 })).reply).toBe(
+      'INVALID_FILE',
+    );
+
+    // Disallowed characters in extension slot (path separators, dots, whitespace, control chars)
+    for (const badExt of ['a/b', 'a\\b', '.exe', 'tar.gz', 'a b', 'ex\ne']) {
+      const badSlot = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
+      badSlot.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
+      badSlot.set(encoder.encode(badExt), FILE_EXTENSION_START);
+      expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badSlot })).reply).toBe(
+        'INVALID_FILE',
+      );
+    }
   });
+
+  test('stores extension in header, strips it on encrypted download, and restores it on decryption regardless of encrypted filename', async () => {
+    const client = createMockClient();
+
+    const cases: Array<{
+      original: string;
+      expectedEncrypted: string;
+      expectedHeaderExt: string;
+      decryptInputs: Array<{ input: string; expectedDecrypted: string }>;
+    }> = [
+      {
+        original: 'photo.png',
+        expectedEncrypted: 'photo.pslpts',
+        expectedHeaderExt: 'png',
+        decryptInputs: [
+          { input: 'photo.pslpts', expectedDecrypted: 'photo.png' },
+          { input: 'photo.PSLPTS', expectedDecrypted: 'photo.png' },
+          { input: 'renamed-archive', expectedDecrypted: 'renamed-archive.png' },
+          { input: 'moved.dat', expectedDecrypted: 'moved.dat.png' },
+          { input: '.pslpts', expectedDecrypted: 'download.png' },
+          { input: '', expectedDecrypted: 'download.png' },
+        ],
+      },
+      {
+        original: 'archive.tar.gz',
+        expectedEncrypted: 'archive.tar.pslpts',
+        expectedHeaderExt: 'gz',
+        decryptInputs: [{ input: 'archive.tar.pslpts', expectedDecrypted: 'archive.tar.gz' }],
+      },
+      {
+        original: 'README',
+        expectedEncrypted: 'README.pslpts',
+        expectedHeaderExt: '',
+        decryptInputs: [
+          { input: 'README.pslpts', expectedDecrypted: 'README' },
+          { input: 'renamed', expectedDecrypted: 'renamed' },
+          { input: '.pslpts', expectedDecrypted: 'download' },
+        ],
+      },
+      {
+        original: '.env',
+        expectedEncrypted: '.env.pslpts',
+        expectedHeaderExt: '',
+        decryptInputs: [{ input: '.env.pslpts', expectedDecrypted: '.env' }],
+      },
+      {
+        original: '.env.local',
+        expectedEncrypted: '.env.pslpts',
+        expectedHeaderExt: 'local',
+        decryptInputs: [{ input: '.env.pslpts', expectedDecrypted: '.env.local' }],
+      },
+      {
+        original: 'exact16.abcdefghijklmnop',
+        expectedEncrypted: 'exact16.pslpts',
+        expectedHeaderExt: 'abcdefghijklmnop',
+        decryptInputs: [{ input: 'exact16.pslpts', expectedDecrypted: 'exact16.abcdefghijklmnop' }],
+      },
+      {
+        original: 'notes.superlongextension123',
+        expectedEncrypted: 'notes.superlongextension123.pslpts',
+        expectedHeaderExt: '',
+        decryptInputs: [
+          {
+            input: 'notes.superlongextension123.pslpts',
+            expectedDecrypted: 'notes.superlongextension123',
+          },
+        ],
+      },
+      {
+        original: 'nested.pslpts',
+        expectedEncrypted: 'nested.pslpts',
+        expectedHeaderExt: 'pslpts',
+        decryptInputs: [{ input: 'nested.pslpts', expectedDecrypted: 'nested.pslpts' }],
+      },
+    ];
+
+    for (const c of cases) {
+      const enc = await encryptAsymmetricFlow(
+        client,
+        recipientKeys.publicKey,
+        [SINGLE_PLAIN],
+        c.original,
+      );
+      expect(enc.response.headers.get('Content-Disposition')).toBe(
+        `attachment; filename="${c.expectedEncrypted}"`,
+      );
+
+      const expectedSlot = new Uint8Array(FILE_EXTENSION_BYTES);
+      expectedSlot.set(encoder.encode(c.expectedHeaderExt), 0);
+      expect(enc.header.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES)).toEqual(expectedSlot);
+
+      for (const { input, expectedDecrypted } of c.decryptInputs) {
+        const dec = await decryptAsymmetricFlow(
+          client,
+          recipientKeys.secretKey,
+          enc.header,
+          enc.cipherChunks,
+          input,
+        );
+        expect(dec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
+        expect(dec.stream.ok).toBe(true);
+        expect(dec.stream.data).toEqual(SINGLE_PLAIN);
+        expect(dec.response.headers.get('Content-Disposition')).toBe(
+          `attachment; filename="${expectedDecrypted}"`,
+        );
+      }
+    }
+
+    // Non-ASCII UTF-8 extension roundtrip
+    const utf8Enc = await encryptAsymmetricFlow(
+      client,
+      recipientKeys.publicKey,
+      [SINGLE_PLAIN],
+      'dokumentas.ąčę',
+    );
+    expect(utf8Enc.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="dokumentas.pslpts"',
+    );
+    const utf8Dec = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      utf8Enc.header,
+      utf8Enc.cipherChunks,
+      'dokumentas.pslpts',
+    );
+    expect(utf8Dec.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="dokumentas.___"; filename*=UTF-8\'\'dokumentas.%C4%85%C4%8D%C4%99',
+    );
+
+    // PREPARE_FILE_NAME_DECRYPTION rejects invalid/unsupported prefixes and clears stale filename
+    const badPrefixReply = await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+      filename: 'broken.pslpts',
+      prefix: new Uint8Array(10),
+    });
+    expect(badPrefixReply.reply).toBe('INVALID_FILE');
+    const fallbackFetch = dispatchFetch(FILE_URL);
+    expect(fallbackFetch.response?.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="download"',
+    );
+    await fallbackFetch.response?.body?.cancel();
+
+    const badVersionPrefix = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
+    badVersionPrefix[SIGNATURE_BYTES] = 99;
+    const badVersionReply = await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+      filename: 'future.pslpts',
+      prefix: badVersionPrefix,
+    });
+    expect(badVersionReply.reply).toBe('UNSUPPORTED_FILE_VERSION');
+  }, 20_000);
 });
 
 describe('Symmetric encryption & decryption flow', () => {
   test('produces exact wire format header and non-deterministic ciphertexts', () => {
-    expect(symSingle.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+    expect(symSingle.replies).toEqual(['FILE_PREPARED_ENCRYPTION', 'ENCRYPTION_FINISHED']);
     expect(symMultiA.replies).toEqual([
-      'ENCRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_ENCRYPTION',
       'ENCRYPTION_CONTINUE',
       'ENCRYPTION_CONTINUE',
       'ENCRYPTION_FINISHED',
@@ -776,12 +1004,17 @@ describe('Symmetric encryption & decryption flow', () => {
       SIGNATURES.symmetric,
     );
     expect(symSingle.header[SIGNATURE_BYTES]).toBe(FILE_FORMAT_VERSION);
+    const expectedExtSlot = new Uint8Array(FILE_EXTENSION_BYTES);
+    expectedExtSlot.set(encoder.encode('txt'), 0);
+    expect(symSingle.header.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES)).toEqual(
+      expectedExtSlot,
+    );
     expect(symSingle.response.headers.get('Content-Disposition')).toBe(
-      'attachment; filename="secret.enc"',
+      'attachment; filename="secret.pslpts"',
     );
 
-    const saltA = symMultiA.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
-    const saltB = symMultiB.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
+    const saltA = symMultiA.header.subarray(FILE_PREFIX_BYTES, FILE_PREFIX_BYTES + SALTBYTES);
+    const saltB = symMultiB.header.subarray(FILE_PREFIX_BYTES, FILE_PREFIX_BYTES + SALTBYTES);
     const streamHeaderA = symMultiA.header.subarray(
       SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
     );
@@ -802,9 +1035,9 @@ describe('Symmetric encryption & decryption flow', () => {
       SYM_PASSWORD,
       symSingle.header,
       symSingle.cipherChunks,
-      'plain-single.txt',
+      'plain-single.pslpts',
     );
-    expect(decSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decSingle.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
     expect(decSingle.stream.ok).toBe(true);
     expect(decSingle.stream.data).toEqual(SINGLE_PLAIN);
     expect(decSingle.response.headers.get('Content-Disposition')).toBe(
@@ -816,16 +1049,19 @@ describe('Symmetric encryption & decryption flow', () => {
       SYM_PASSWORD,
       symMultiA.header,
       symMultiA.cipherChunks,
-      'plain-multi.bin',
+      'plain-multi.pslpts',
     );
     expect(decMulti.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FINISHED',
     ]);
     expect(decMulti.stream.ok).toBe(true);
     expect(decMulti.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+    expect(decMulti.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="plain-multi.txt"',
+    );
   });
 
   test('supports empty (0-byte) files, ArrayBuffer inputs, and subarray views with non-zero byteOffset', async () => {
@@ -849,7 +1085,7 @@ describe('Symmetric encryption & decryption flow', () => {
       emptyEnc.header,
       emptyEnc.cipherChunks,
     );
-    expect(decEmpty.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decEmpty.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
     expect(decEmpty.stream.ok).toBe(true);
     expect(decEmpty.stream.data.byteLength).toBe(0);
 
@@ -912,9 +1148,9 @@ describe('Symmetric encryption & decryption flow', () => {
 
 describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => {
   test('produces exact wire format header and unique KEM encapsulations', () => {
-    expect(asymSingle.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+    expect(asymSingle.replies).toEqual(['FILE_PREPARED_ENCRYPTION', 'ENCRYPTION_FINISHED']);
     expect(asymMultiA.replies).toEqual([
-      'ENCRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_ENCRYPTION',
       'ENCRYPTION_CONTINUE',
       'ENCRYPTION_CONTINUE',
       'ENCRYPTION_FINISHED',
@@ -925,14 +1161,19 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
       SIGNATURES.asymmetric,
     );
     expect(asymSingle.header[SIGNATURE_BYTES]).toBe(FILE_FORMAT_VERSION);
+    const expectedExtSlot = new Uint8Array(FILE_EXTENSION_BYTES);
+    expectedExtSlot.set(encoder.encode('bin'), 0);
+    expect(asymSingle.header.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES)).toEqual(
+      expectedExtSlot,
+    );
 
     const kemA = asymMultiA.header.subarray(
-      SIGNATURE_BYTES + 1,
-      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+      FILE_PREFIX_BYTES,
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES,
     );
     const kemB = asymMultiB.header.subarray(
-      SIGNATURE_BYTES + 1,
-      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+      FILE_PREFIX_BYTES,
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES,
     );
     expect(kemA.byteLength).toBe(KEM_CIPHERTEXT_BYTES);
     expect(kemA).not.toEqual(kemB);
@@ -946,36 +1187,42 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
       client,
       `  ${recipientKeys.publicKey}\n`,
       [SINGLE_PLAIN],
-      'padded-pub.enc',
+      'padded-pub.txt',
     );
-    expect(paddedPubEnc.replies).toEqual(['ENCRYPTION_FILE_PREPARED', 'ENCRYPTION_FINISHED']);
+    expect(paddedPubEnc.replies).toEqual(['FILE_PREPARED_ENCRYPTION', 'ENCRYPTION_FINISHED']);
 
     const decSingle = await decryptAsymmetricFlow(
       client,
       `  ${recipientKeys.secretKey}\n`,
       paddedPubEnc.header,
       paddedPubEnc.cipherChunks,
-      'asym-plain.txt',
+      'asym-plain.pslpts',
     );
-    expect(decSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(decSingle.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
     expect(decSingle.stream.ok).toBe(true);
     expect(decSingle.stream.data).toEqual(SINGLE_PLAIN);
+    expect(decSingle.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="asym-plain.txt"',
+    );
 
     const decMulti = await decryptAsymmetricFlow(
       client,
       recipientKeys.secretKey,
       asymMultiA.header,
       asymMultiA.cipherChunks,
-      'asym-multi.bin',
+      'asym-multi.pslpts',
     );
     expect(decMulti.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FINISHED',
     ]);
     expect(decMulti.stream.ok).toBe(true);
     expect(decMulti.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+    expect(decMulti.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="asym-multi.bin"',
+    );
   });
 
   test('rejects invalid remote public keys, key confusion, off-by-one lengths, and invalid/wrong secret keys', async () => {
@@ -1098,10 +1345,12 @@ describe('Cryptographic security & attack resistance', () => {
       false,
     );
     streamInitInfo.set(SIGNATURE, initDomain.byteLength + 8);
-    const chunk0Aad = new Uint8Array(SIGNATURE.byteLength + 16);
-    chunk0Aad.set(SIGNATURE, 0);
+    const symPrefix = symMultiA.header.subarray(0, FILE_PREFIX_BYTES);
+    const symChunk0Aad = new Uint8Array(SIGNATURE.byteLength + 16 + FILE_PREFIX_BYTES);
+    symChunk0Aad.set(SIGNATURE, 0);
+    symChunk0Aad.set(symPrefix, SIGNATURE.byteLength + 16);
 
-    const salt = symMultiA.header.subarray(SIGNATURE_BYTES + 1, SIGNATURE_BYTES + 1 + SALTBYTES);
+    const salt = symMultiA.header.subarray(FILE_PREFIX_BYTES, FILE_PREFIX_BYTES + SALTBYTES);
     const symStreamHeader = symMultiA.header.subarray(
       SYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
     );
@@ -1116,7 +1365,7 @@ describe('Cryptographic security & attack resistance', () => {
     const symFileKey = hkdf(sha384, passwordKey, undefined, hkdfInfo, 32);
 
     const rawSymState = ssInitPull(symStreamHeader, passwordKey);
-    expect(ssPull(rawSymState, symMultiA.cipherChunks[0])).toBeNull();
+    expect(ssPull(rawSymState, symMultiA.cipherChunks[0], symPrefix)).toBeNull();
     ssDestroy(rawSymState);
 
     const symDerived = hkdf(
@@ -1131,7 +1380,7 @@ describe('Cryptographic security & attack resistance', () => {
     const symChunk0Plain = xchacha20poly1305(
       symDerived.subarray(0, KEY_BYTES),
       symChunk0Nonce,
-      chunk0Aad,
+      symChunk0Aad,
     ).decrypt(symMultiA.cipherChunks[0]);
     expect(symChunk0Plain[0]).toBe(TAG_MESSAGE);
     expect(symChunk0Plain.subarray(1)).toEqual(MULTI_PLAIN[0]);
@@ -1139,7 +1388,7 @@ describe('Cryptographic security & attack resistance', () => {
     const symState = ssInitPull(symStreamHeader, symFileKey);
     const symOut: Uint8Array[] = [];
     for (let i = 0; i < symMultiA.cipherChunks.length; i++) {
-      const pulled = ssPull(symState, symMultiA.cipherChunks[i]);
+      const pulled = ssPull(symState, symMultiA.cipherChunks[i], symPrefix);
       expect(pulled).not.toBeNull();
       if (!pulled) throw new Error('Expected valid symmetric chunk');
       const expectedTag = i === symMultiA.cipherChunks.length - 1 ? TAG_FINAL : TAG_MESSAGE;
@@ -1148,9 +1397,14 @@ describe('Cryptographic security & attack resistance', () => {
     }
     expect(concatBytes(symOut)).toEqual(concatBytes(MULTI_PLAIN));
 
+    const asymPrefix = asymMultiA.header.subarray(0, FILE_PREFIX_BYTES);
+    const asymChunk0Aad = new Uint8Array(SIGNATURE.byteLength + 16 + FILE_PREFIX_BYTES);
+    asymChunk0Aad.set(SIGNATURE, 0);
+    asymChunk0Aad.set(asymPrefix, SIGNATURE.byteLength + 16);
+
     const kemCt = asymMultiA.header.subarray(
-      SIGNATURE_BYTES + 1,
-      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+      FILE_PREFIX_BYTES,
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES,
     );
     const asymStreamHeader = asymMultiA.header.subarray(
       ASYMMETRIC_FILE_HEADER_BYTES - STREAM_HEADER_BYTES,
@@ -1162,7 +1416,7 @@ describe('Cryptographic security & attack resistance', () => {
     const asymFileKey = hkdf(sha384, sharedSecret, undefined, hkdfInfo, 32);
 
     const rawAsymState = ssInitPull(asymStreamHeader, sharedSecret.subarray(0, 32));
-    expect(ssPull(rawAsymState, asymMultiA.cipherChunks[0])).toBeNull();
+    expect(ssPull(rawAsymState, asymMultiA.cipherChunks[0], asymPrefix)).toBeNull();
     ssDestroy(rawAsymState);
 
     const asymDerived = hkdf(
@@ -1177,7 +1431,7 @@ describe('Cryptographic security & attack resistance', () => {
     const asymChunk0Plain = xchacha20poly1305(
       asymDerived.subarray(0, KEY_BYTES),
       asymChunk0Nonce,
-      chunk0Aad,
+      asymChunk0Aad,
     ).decrypt(asymMultiA.cipherChunks[0]);
     expect(asymChunk0Plain[0]).toBe(TAG_MESSAGE);
     expect(asymChunk0Plain.subarray(1)).toEqual(MULTI_PLAIN[0]);
@@ -1185,7 +1439,7 @@ describe('Cryptographic security & attack resistance', () => {
     const asymState = ssInitPull(asymStreamHeader, asymFileKey);
     const asymOut: Uint8Array[] = [];
     for (let i = 0; i < asymMultiA.cipherChunks.length; i++) {
-      const pulled = ssPull(asymState, asymMultiA.cipherChunks[i]);
+      const pulled = ssPull(asymState, asymMultiA.cipherChunks[i], asymPrefix);
       expect(pulled).not.toBeNull();
       if (!pulled) throw new Error('Expected valid asymmetric chunk');
       const expectedTag = i === asymMultiA.cipherChunks.length - 1 ? TAG_FINAL : TAG_MESSAGE;
@@ -1232,7 +1486,7 @@ describe('Cryptographic security & attack resistance', () => {
 
   test('enforces hybrid KEM security: replacing either ML-KEM-1024 or P-384 ciphertext component breaks decryption', async () => {
     const client = createMockClient();
-    const kemStart = SIGNATURE_BYTES + 1;
+    const kemStart = FILE_PREFIX_BYTES;
     const p384Start = kemStart + ML_KEM_1024_CT_BYTES;
     const kemEnd = kemStart + KEM_CIPHERTEXT_BYTES;
 
@@ -1290,7 +1544,7 @@ describe('Cryptographic security & attack resistance', () => {
     const decTamperedSingle = await decryptSymmetricFlow(client, SYM_PASSWORD, symSingle.header, [
       flipBit(symSingle.cipherChunks[0], symSingle.cipherChunks[0].byteLength - 1),
     ]);
-    expect(decTamperedSingle.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(decTamperedSingle.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
     expect(decTamperedSingle.stream.ok).toBe(false);
     expect(decTamperedSingle.stream.data.byteLength).toBe(0);
 
@@ -1324,7 +1578,7 @@ describe('Cryptographic security & attack resistance', () => {
       ],
     );
     expect(tamperedMidAsym.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1336,7 +1590,7 @@ describe('Cryptographic security & attack resistance', () => {
       flipBit(symMultiA.cipherChunks[2], symMultiA.cipherChunks[2].byteLength - 1),
     ]);
     expect(tamperedFinalSym.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
@@ -1344,7 +1598,7 @@ describe('Cryptographic security & attack resistance', () => {
     expect(tamperedFinalSym.stream.ok).toBe(false);
   }, 15_000);
 
-  test('rejects header tampering (signature, version, salt, KEM ciphertext, P-384 point, stream nonce, length, cross-mode)', async () => {
+  test('rejects header tampering (signature, version, extension AAD, salt, KEM ciphertext, P-384 point, stream nonce, length, cross-mode)', async () => {
     const client = createMockClient();
 
     expect(
@@ -1397,7 +1651,73 @@ describe('Cryptographic security & attack resistance', () => {
       ).reply,
     ).toBe('INVALID_FILE');
 
-    const badSaltHeader = flipBit(symSingle.header, SIGNATURE_BYTES + 1);
+    // Tampering header extension (e.g. txt -> exe) is caught by Poly1305 AAD authentication
+    const tamperedSymExt = symSingle.header.slice();
+    tamperedSymExt.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
+    tamperedSymExt.set(encoder.encode('exe'), FILE_EXTENSION_START);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: tamperedSymExt,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_PASSWORD');
+
+    const decTamperedSymExt = await decryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      tamperedSymExt,
+      symSingle.cipherChunks,
+    );
+    expect(decTamperedSymExt.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
+    expect(decTamperedSymExt.stream.ok).toBe(false);
+    expect(decTamperedSymExt.stream.data.byteLength).toBe(0);
+
+    const tamperedAsymExt = asymSingle.header.slice();
+    tamperedAsymExt.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
+    tamperedAsymExt.set(encoder.encode('exe'), FILE_EXTENSION_START);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: tamperedAsymExt,
+          chunk: asymSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    const decTamperedAsymExt = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      tamperedAsymExt,
+      asymSingle.cipherChunks,
+    );
+    expect(decTamperedAsymExt.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
+    expect(decTamperedAsymExt.stream.ok).toBe(false);
+    expect(decTamperedAsymExt.stream.data.byteLength).toBe(0);
+
+    // Dirty padding byte in extension slot fails header validation immediately
+    const dirtySymExtPadding = symSingle.header.slice();
+    dirtySymExtPadding[FILE_PREFIX_BYTES - 1] = 0x01;
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: dirtySymExtPadding,
+          chunk: symSingle.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_FILE');
+
+    const badSaltHeader = flipBit(symSingle.header, FILE_PREFIX_BYTES);
     expect(
       (
         await sendCommand(client, {
@@ -1423,7 +1743,7 @@ describe('Cryptographic security & attack resistance', () => {
       ).reply,
     ).toBe('WRONG_PASSWORD');
 
-    const badMlKemHeader = flipBit(asymSingle.header, SIGNATURE_BYTES + 1 + 10);
+    const badMlKemHeader = flipBit(asymSingle.header, FILE_PREFIX_BYTES + 10);
     const mlKemReply = (
       await sendCommand(client, {
         cmd: 'TEST_ASYMMETRIC_DECRYPTION',
@@ -1438,8 +1758,8 @@ describe('Cryptographic security & attack resistance', () => {
     const badP384Header = asymSingle.header.slice();
     badP384Header.fill(
       0xff,
-      SIGNATURE_BYTES + 1 + ML_KEM_1024_CT_BYTES,
-      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+      FILE_PREFIX_BYTES + ML_KEM_1024_CT_BYTES,
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES,
     );
     expect(
       (
@@ -1524,7 +1844,7 @@ describe('Cryptographic security & attack resistance', () => {
       symSingle.header,
       symSingle.cipherChunks,
     );
-    expect(emptyPassDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_PASSWORD']);
+    expect(emptyPassDec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'INVALID_PASSWORD']);
     expect(emptyPassDec.stream.ok).toBe(false);
     expect(emptyPassDec.stream.data.byteLength).toBe(0);
 
@@ -1534,7 +1854,7 @@ describe('Cryptographic security & attack resistance', () => {
       symSingle.header,
       symSingle.cipherChunks,
     );
-    expect(wrongPassDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(wrongPassDec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
     expect(wrongPassDec.stream.ok).toBe(false);
     expect(wrongPassDec.stream.data.byteLength).toBe(0);
 
@@ -1544,7 +1864,7 @@ describe('Cryptographic security & attack resistance', () => {
       asymSingle.header,
       symSingle.cipherChunks,
     );
-    expect(badHeaderSym.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_FILE']);
+    expect(badHeaderSym.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'INVALID_FILE']);
     expect(badHeaderSym.stream.ok).toBe(false);
     expect(badHeaderSym.stream.data.byteLength).toBe(0);
 
@@ -1554,7 +1874,7 @@ describe('Cryptographic security & attack resistance', () => {
       asymSingle.header,
       asymSingle.cipherChunks,
     );
-    expect(invalidSecDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_SECRET_KEY']);
+    expect(invalidSecDec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'INVALID_SECRET_KEY']);
     expect(invalidSecDec.stream.ok).toBe(false);
     expect(invalidSecDec.stream.data.byteLength).toBe(0);
 
@@ -1564,15 +1884,15 @@ describe('Cryptographic security & attack resistance', () => {
       asymSingle.header,
       asymSingle.cipherChunks,
     );
-    expect(wrongSecDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(wrongSecDec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
     expect(wrongSecDec.stream.ok).toBe(false);
     expect(wrongSecDec.stream.data.byteLength).toBe(0);
 
     const badP384Header = asymSingle.header.slice();
     badP384Header.fill(
       0xff,
-      SIGNATURE_BYTES + 1 + ML_KEM_1024_CT_BYTES,
-      SIGNATURE_BYTES + 1 + KEM_CIPHERTEXT_BYTES,
+      FILE_PREFIX_BYTES + ML_KEM_1024_CT_BYTES,
+      FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES,
     );
     const badP384Dec = await decryptAsymmetricFlow(
       client,
@@ -1580,7 +1900,7 @@ describe('Cryptographic security & attack resistance', () => {
       badP384Header,
       asymSingle.cipherChunks,
     );
-    expect(badP384Dec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'INVALID_FILE']);
+    expect(badP384Dec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'INVALID_FILE']);
     expect(badP384Dec.stream.ok).toBe(false);
     expect(badP384Dec.stream.data.byteLength).toBe(0);
   }, 15_000);
@@ -1595,7 +1915,7 @@ describe('Cryptographic security & attack resistance', () => {
       [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[2], asymMultiA.cipherChunks[1]],
     );
     expect(reordered.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1608,7 +1928,7 @@ describe('Cryptographic security & attack resistance', () => {
       [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[2]],
     );
     expect(replayed.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1632,7 +1952,7 @@ describe('Cryptographic security & attack resistance', () => {
       asymMultiA.header,
       [asymMultiA.cipherChunks[0]],
     );
-    expect(truncatedFirstInit.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(truncatedFirstInit.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
     expect(truncatedFirstInit.stream.ok).toBe(false);
     expect(truncatedFirstInit.stream.data.byteLength).toBe(0);
 
@@ -1643,7 +1963,7 @@ describe('Cryptographic security & attack resistance', () => {
       [asymMultiA.cipherChunks[0], asymMultiA.cipherChunks[1]],
     );
     expect(truncatedMidStream.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1661,7 +1981,11 @@ describe('Cryptographic security & attack resistance', () => {
       ).reply,
     ).toBe('WRONG_SECRET_KEY');
 
-    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename: 'ext.txt' });
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+      filename: 'ext.pslpts',
+      prefix: asymMultiA.header.subarray(0, FILE_PREFIX_BYTES),
+    });
     const extFetch = dispatchFetch(FILE_URL);
     const extStreamPromise = consumeStream(extFetch.response!);
     expect(
@@ -1730,7 +2054,7 @@ describe('Cryptographic security & attack resistance', () => {
       [asymMultiA.cipherChunks[0], asymMultiB.cipherChunks[1], asymMultiA.cipherChunks[2]],
     );
     expect(splicedAsym.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1742,7 +2066,7 @@ describe('Cryptographic security & attack resistance', () => {
       symMultiA.cipherChunks[2],
     ]);
     expect(splicedSym.replies).toEqual([
-      'DECRYPTION_FILE_PREPARED',
+      'FILE_PREPARED_DECRYPTION',
       'DECRYPTION_CONTINUE',
       'DECRYPTION_FAILED',
     ]);
@@ -1927,7 +2251,7 @@ describe('Cryptographic security & attack resistance', () => {
     const failed = await decryptAsymmetricFlow(client, otherKeys.secretKey, asymSingle.header, [
       asymSingle.cipherChunks[0],
     ]);
-    expect(failed.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FAILED']);
+    expect(failed.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
     expect(() =>
       dispatchMessage(
         { cmd: 'PROCEED_DECRYPTION', chunk: asymSingle.cipherChunks[0], last: true },
@@ -1946,7 +2270,7 @@ describe('Cryptographic security & attack resistance', () => {
       asymSingle.header,
       asymSingle.cipherChunks,
     );
-    expect(cleanDec.replies).toEqual(['DECRYPTION_FILE_PREPARED', 'DECRYPTION_FINISHED']);
+    expect(cleanDec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
     expect(cleanDec.stream.ok).toBe(true);
     expect(cleanDec.stream.data).toEqual(SINGLE_PLAIN);
   }, 15_000);
@@ -1981,7 +2305,11 @@ describe('Cryptographic security & attack resistance', () => {
     ).toBe('ENCRYPTION_FINISHED');
     expect((await encStream).ok).toBe(true);
 
-    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_DECRYPTION', filename: 'dir-dec.bin' });
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+      filename: 'dir-dec.pslpts',
+      prefix: asymMultiA.header.subarray(0, FILE_PREFIX_BYTES),
+    });
     const decFetch = dispatchFetch(FILE_URL);
     const decStream = consumeStream(decFetch.response!);
     expect(

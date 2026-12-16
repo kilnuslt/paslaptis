@@ -24,8 +24,9 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { CHUNK_SIZE } from '@/lib/constants';
+import { CHUNK_SIZE, ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
 import { useEncryptionStore, useFileStore, type EncryptionMethod } from '@/lib/store';
+import { toEncryptedFilename } from '@/lib/utils';
 import type { SwCommand, SwReply } from '@/types/sw.types';
 
 const NEXT_FILE_DELAY_MS = 1000;
@@ -177,7 +178,7 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
 
       postWorkerCommand(worker, {
         cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
-        filename: `${file.name}.pslpts`,
+        filename: file.name,
       });
     } catch (error) {
       if (run.cancelled || runRef.current?.id !== run.id) return;
@@ -448,7 +449,7 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
             </p>
             {encryptionMethod === 'publicKey' ? (
               <p className="mt-1">
-                Send the encrypted <code>.enc</code>{' '}
+                Send the encrypted <code>{ENCRYPTED_FILE_EXTENSION}</code>{' '}
                 {status.encryptedCount === 1 ? 'file' : 'files'} to the recipient. Only the matching
                 private key can decrypt {status.encryptedCount === 1 ? 'it' : 'them'}.
               </p>
@@ -547,7 +548,9 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
               className="flex items-center gap-2.5 border-t px-3 py-2 first:border-t-0"
             >
               <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate font-medium">{file.name}.enc</span>
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {toEncryptedFilename(file.name)}
+              </span>
               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                 {formatFileSize(file.size)}
               </span>

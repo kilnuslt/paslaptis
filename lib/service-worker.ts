@@ -1,10 +1,14 @@
 /// <reference lib="WebWorker" />
 
-import { after, toBytes } from './utils';
+import { after, isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_DELAY_MS,
+  ENCRYPTED_FILE_EXTENSION,
+  FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
+  FILE_FORMAT_VERSION_BYTES,
+  FILE_PREFIX_BYTES,
   SALTBYTES,
   SIGNATURE_BYTES,
   SIGNATURES,
@@ -40,6 +44,8 @@ const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 const downloadPrefix = `${scope.location.origin}/file`;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
 
 const session: Session = {};
 
@@ -101,10 +107,10 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
       proceedEncryption(client, command.chunk, command.last);
       return;
     case 'PREPARE_FILE_NAME_ENCRYPTION':
-      prepareFileName(client, command.filename, 'FILE_PREPARED_ENCRYPTION');
+      prepareEncryptionFileName(client, command.filename);
       return;
     case 'PREPARE_FILE_NAME_DECRYPTION':
-      prepareFileName(client, command.filename, 'FILE_PREPARED_DECRYPTION');
+      prepareDecryptionFileName(client, command.filename, command.prefix);
       return;
     case 'CHECK_FILE':
       checkFile(client, command.prefix);
@@ -168,22 +174,33 @@ function streamState<D extends 'push' | 'pull'>(
   return state as Extract<StreamState, { direction: D }>;
 }
 
-function prepareFileName(
-  client: Client,
-  filename: string,
-  reply: 'FILE_PREPARED_ENCRYPTION' | 'FILE_PREPARED_DECRYPTION',
-): void {
-  session.filename = filename;
-  post(client, reply);
+function prepareEncryptionFileName(client: Client, filename: string): void {
+  const { stem, extension } = splitFilename(filename);
+  session.filename = `${stem}${ENCRYPTED_FILE_EXTENSION}`;
+  session.extension = extension;
+  post(client, 'FILE_PREPARED_ENCRYPTION');
+}
+
+function prepareDecryptionFileName(client: Client, filename: string, prefix: Binary): void {
+  const parsed = parseFilePrefix(prefix);
+  if (parsed.error) {
+    session.filename = undefined;
+    post(client, parsed.error);
+    return;
+  }
+
+  session.filename = buildDecryptedFilename(filename, parsed.extension);
+  post(client, 'FILE_PREPARED_DECRYPTION');
 }
 
 function streamTag(last: boolean): StreamTag {
   return last ? TAG_FINAL : TAG_MESSAGE;
 }
 
-function replaceSessionState(next: PushState | PullState): void {
+function replaceSessionState(next: PushState | PullState, aad: Uint8Array): void {
   if (session.state) ssDestroy(session.state);
   session.state = next;
+  session.aad = aad;
 }
 
 function clearSessionState(): void {
@@ -191,10 +208,12 @@ function clearSessionState(): void {
     ssDestroy(session.state);
     session.state = undefined;
   }
+  session.aad = undefined;
+  session.extension = undefined;
 }
 
 function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
-  const ciphertext = ssPush(streamState('push'), toBytes(chunk), streamTag(last));
+  const ciphertext = ssPush(streamState('push'), toBytes(chunk), streamTag(last), session.aad);
   const controller = streamController();
   controller.enqueue(ciphertext);
 
@@ -202,6 +221,8 @@ function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
     controller.close();
     session.controller = undefined;
     session.state = undefined;
+    session.aad = undefined;
+    session.extension = undefined;
     post(client, 'ENCRYPTION_FINISHED');
     return;
   }
@@ -235,11 +256,11 @@ function initAsymmetricEncryption(
   try {
     fileKey = deriveFileKey(sharedSecret);
     const controller = streamController();
+    const filePrefix = buildFilePrefix('asymmetric', session.extension ?? '');
     const { state, header } = ssInitPush(fileKey);
-    replaceSessionState(state);
+    replaceSessionState(state, filePrefix.slice());
 
-    controller.enqueue(encoder.encode(SIGNATURES.asymmetric)); // 64B magic bytes
-    controller.enqueue(new Uint8Array([FILE_FORMAT_VERSION])); // 1B file format version
+    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 16B extension
     controller.enqueue(cipherText); // 1665B ciphertext
     controller.enqueue(header); // 16B stream header
     writeCipherChunk(client, chunk, last);
@@ -266,11 +287,11 @@ async function initSymmetricEncryption(
   try {
     fileKey = deriveFileKey(passwordKey);
     const controller = streamController();
+    const filePrefix = buildFilePrefix('symmetric', session.extension ?? '');
     const { state, header } = ssInitPush(fileKey);
-    replaceSessionState(state);
+    replaceSessionState(state, filePrefix.slice());
 
-    controller.enqueue(encoder.encode(SIGNATURES.symmetric)); // 64B magic bytes
-    controller.enqueue(new Uint8Array([FILE_FORMAT_VERSION])); // 1B file format version
+    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 16B extension
     controller.enqueue(salt); // 16B Argon2id salt
     controller.enqueue(header); // 16B stream header
     writeCipherChunk(client, chunk, last);
@@ -291,45 +312,120 @@ function failEncryption(client: Client, reply: SwReply): void {
   post(client, reply);
 }
 
-type StreamOpening = { state: PullState; error?: never } | { state?: never; error: SwReply };
+type StreamOpening =
+  | { state: PullState; aad: Uint8Array; error?: never }
+  | { state?: never; aad?: never; error: SwReply };
 
-function checkFile(client: Client, prefix: Binary): void {
+type ParsedFilePrefix =
+  | { kind: FileKind; extension: string; prefixBytes: Uint8Array; error?: never }
+  | {
+      kind?: never;
+      extension?: never;
+      prefixBytes?: never;
+      error: 'INVALID_FILE' | 'UNSUPPORTED_FILE_VERSION';
+    };
+
+function encodeExtension(extension: string): Uint8Array {
+  const slot = new Uint8Array(FILE_EXTENSION_BYTES);
+  if (!extension) return slot;
+  if (!isValidExtension(extension)) {
+    throw new RangeError('Invalid file extension');
+  }
+  slot.set(encoder.encode(extension), 0);
+  return slot;
+}
+
+function decodeExtension(slot: Uint8Array): string | undefined {
+  if (slot.byteLength !== FILE_EXTENSION_BYTES) return undefined;
+
+  const nullIndex = slot.indexOf(0);
+  if (nullIndex !== -1) {
+    for (let i = nullIndex + 1; i < slot.byteLength; i++) {
+      if (slot[i] !== 0) return undefined;
+    }
+  }
+
+  const raw = nullIndex === -1 ? slot : slot.subarray(0, nullIndex);
+  if (raw.byteLength === 0) return '';
+
+  let decoded: string;
+  try {
+    decoded = strictUtf8Decoder.decode(raw);
+  } catch {
+    return undefined;
+  }
+
+  return isValidExtension(decoded) ? decoded : undefined;
+}
+
+function buildFilePrefix(kind: FileKind, extension = ''): Uint8Array {
+  const prefix = new Uint8Array(FILE_PREFIX_BYTES);
+  prefix.set(encoder.encode(SIGNATURES[kind]), 0);
+  prefix[SIGNATURE_BYTES] = FILE_FORMAT_VERSION;
+  prefix.set(encodeExtension(extension), FILE_EXTENSION_START);
+  return prefix;
+}
+
+function parseFilePrefix(prefix: unknown): ParsedFilePrefix {
+  if (!isBinary(prefix)) return { error: 'INVALID_FILE' };
   const data = toBytes(prefix);
 
   const kind = fileKindOf(data.subarray(0, SIGNATURE_BYTES));
-  if (!kind) {
-    post(client, 'INVALID_FILE');
-    return;
-  }
+  if (!kind) return { error: 'INVALID_FILE' };
 
   if (data[SIGNATURE_BYTES] !== FILE_FORMAT_VERSION) {
-    post(client, 'UNSUPPORTED_FILE_VERSION');
+    return { error: 'UNSUPPORTED_FILE_VERSION' };
+  }
+
+  if (data.byteLength < FILE_PREFIX_BYTES) {
+    return { error: 'INVALID_FILE' };
+  }
+
+  const extension = decodeExtension(data.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES));
+  if (extension === undefined) {
+    return { error: 'INVALID_FILE' };
+  }
+
+  return {
+    kind,
+    extension,
+    prefixBytes: data.subarray(0, FILE_PREFIX_BYTES),
+  };
+}
+
+function checkFile(client: Client, prefix: Binary): void {
+  const parsed = parseFilePrefix(prefix);
+  if (parsed.error) {
+    post(client, parsed.error);
     return;
   }
 
-  post(client, kind === 'symmetric' ? 'SYMMETRIC_FILE' : 'ASYMMETRIC_FILE');
+  post(client, parsed.kind === 'symmetric' ? 'SYMMETRIC_FILE' : 'ASYMMETRIC_FILE');
 }
 
 function readFileHeader(
   fileHeader: Binary,
   kind: FileKind,
-): { keyMaterial: Uint8Array; streamHeader: Uint8Array } | undefined {
+): { keyMaterial: Uint8Array; streamHeader: Uint8Array; aad: Uint8Array } | undefined {
+  if (!isBinary(fileHeader)) return;
   const data = toBytes(fileHeader);
   const size = kind === 'symmetric' ? SYMMETRIC_FILE_HEADER_BYTES : ASYMMETRIC_FILE_HEADER_BYTES;
 
   if (data.length !== size) return;
-  if (fileKindOf(data.subarray(0, SIGNATURE_BYTES)) !== kind) return;
-  if (data[SIGNATURE_BYTES] !== FILE_FORMAT_VERSION) return;
+
+  const parsedPrefix = parseFilePrefix(data);
+  if (parsedPrefix.error || parsedPrefix.kind !== kind) return;
 
   const streamHeaderStart = size - STREAM_HEADER_BYTES;
   return {
-    keyMaterial: data.subarray(SIGNATURE_BYTES + 1, streamHeaderStart),
+    keyMaterial: data.subarray(FILE_PREFIX_BYTES, streamHeaderStart),
     streamHeader: data.subarray(streamHeaderStart),
+    aad: parsedPrefix.prefixBytes.slice(),
   };
 }
 
-function initPull(fileKey: Uint8Array, streamHeader: Uint8Array): StreamOpening {
-  return { state: ssInitPull(streamHeader, fileKey) };
+function initPull(fileKey: Uint8Array, streamHeader: Uint8Array, aad: Uint8Array): StreamOpening {
+  return { state: ssInitPull(streamHeader, fileKey), aad };
 }
 
 async function openSymmetricStream(password: string, fileHeader: Binary): Promise<StreamOpening> {
@@ -342,7 +438,7 @@ async function openSymmetricStream(password: string, fileHeader: Binary): Promis
   let fileKey: Uint8Array | undefined;
   try {
     fileKey = deriveFileKey(passwordKey);
-    return initPull(fileKey, parsed.streamHeader);
+    return initPull(fileKey, parsed.streamHeader, parsed.aad);
   } finally {
     clean(passwordKey);
     if (fileKey) clean(fileKey);
@@ -366,7 +462,7 @@ function openAsymmetricStream(secretKeyB64: string, fileHeader: Binary): StreamO
     }
 
     fileKey = deriveFileKey(sharedSecret);
-    return initPull(fileKey, parsed.streamHeader);
+    return initPull(fileKey, parsed.streamHeader, parsed.aad);
   } finally {
     clean(secretKey);
     if (sharedSecret) clean(sharedSecret);
@@ -374,10 +470,15 @@ function openAsymmetricStream(secretKeyB64: string, fileHeader: Binary): StreamO
   }
 }
 
-function openChunk(state: PullState, chunk: Binary, last: boolean): Uint8Array | undefined {
+function openChunk(
+  state: PullState,
+  chunk: Binary,
+  last: boolean,
+  aad?: Uint8Array,
+): Uint8Array | undefined {
   let result: { message: Uint8Array; tag: StreamTag } | null;
   try {
-    result = ssPull(state, toBytes(chunk));
+    result = ssPull(state, toBytes(chunk), aad);
   } catch {
     return;
   }
@@ -406,7 +507,7 @@ function replyToTest(
 
   let message: Uint8Array | undefined;
   try {
-    message = openChunk(opening.state, chunk, last);
+    message = openChunk(opening.state, chunk, last, opening.aad);
     post(client, message ? 'DECRYPTION_TEST_PASSED' : wrongKeyReply);
   } finally {
     if (message) clean(message);
@@ -447,7 +548,7 @@ function startDecryption(
     return;
   }
 
-  replaceSessionState(opening.state);
+  replaceSessionState(opening.state, opening.aad);
   writePlainChunk(client, chunk, last);
 }
 
@@ -474,7 +575,7 @@ function initAsymmetricDecryption(
 }
 
 function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
-  const message = openChunk(streamState('pull'), chunk, last);
+  const message = openChunk(streamState('pull'), chunk, last, session.aad);
 
   if (!message) {
     failDecryption(client, 'DECRYPTION_FAILED');
@@ -488,6 +589,7 @@ function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
     controller.close();
     session.controller = undefined;
     session.state = undefined;
+    session.aad = undefined;
     post(client, 'DECRYPTION_FINISHED');
     return;
   }
@@ -518,33 +620,15 @@ function clientFrom(event: ExtendableMessageEvent): Client | null {
   return null;
 }
 
+function isBinary(data: unknown): data is Binary {
+  return data instanceof ArrayBuffer || ArrayBuffer.isView(data);
+}
+
 function fileKindOf(signature: Uint8Array): FileKind | undefined {
   const decoded = decoder.decode(signature);
   if (decoded === SIGNATURES.symmetric) return 'symmetric';
   if (decoded === SIGNATURES.asymmetric) return 'asymmetric';
   return undefined;
-}
-
-function isControlChar(code: number): boolean {
-  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-}
-
-function sanitizeFilename(raw: unknown): string {
-  if (typeof raw !== 'string' || !raw) return 'download';
-
-  let withoutControls = '';
-  for (const ch of raw) {
-    if (!isControlChar(ch.charCodeAt(0))) withoutControls += ch;
-  }
-
-  const base =
-    withoutControls
-      .split(/[/\\]+/)
-      .filter(Boolean)
-      .at(-1)
-      ?.trim() ?? '';
-  if (!base || base === '.' || base === '..') return 'download';
-  return base;
 }
 
 const RFC8187_ATTR_CHARS = new Set(
@@ -578,4 +662,14 @@ function contentDisposition(raw: unknown): string {
   }
 
   return `attachment; filename="${asciiFallback}"; filename*=${encodeRFC8187(safeName)}`;
+}
+
+function buildDecryptedFilename(raw: unknown, extension: string): string {
+  const safeName = sanitizeFilename(raw);
+  const stripped = safeName.toLowerCase().endsWith(ENCRYPTED_FILE_EXTENSION)
+    ? safeName.slice(0, -ENCRYPTED_FILE_EXTENSION.length)
+    : safeName;
+  const stem =
+    !stripped || !stripped.trim() || stripped === '.' || stripped === '..' ? 'download' : stripped;
+  return extension ? `${stem}.${extension}` : stem;
 }

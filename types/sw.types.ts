@@ -54,6 +54,7 @@ interface InitSymmetricEncryptionCmd extends BaseMessage {
 interface PrepareFileNameDecryptionCmd extends BaseMessage {
   cmd: 'PREPARE_FILE_NAME_DECRYPTION';
   filename: string;
+  prefix: Binary;
 }
 
 interface CheckFileCmd extends BaseMessage {
@@ -133,5 +134,7 @@ export type SwReply =
 export type Session = {
   controller?: ReadableStreamDefaultController<Uint8Array>;
   filename?: string;
+  extension?: string;
+  aad?: Uint8Array;
   state?: PushState | PullState;
 };
