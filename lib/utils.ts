@@ -16,14 +16,8 @@ export function toBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
   return new Uint8Array(data);
 }
 
-export function startFileDownload(
-  data: any,
-  filename: string,
-  mime?: string,
-  bom: any = undefined,
-) {
-  const blobData = typeof bom !== 'undefined' ? [bom, data] : [data];
-  const blob = new Blob(blobData, { type: mime || 'application/octet-stream' });
+export function startFileDownload(data: any, filename: string, mime?: string) {
+  const blob = new Blob([data], { type: mime || 'application/octet-stream' });
 
   const blobURL =
     window.URL && window.URL.createObjectURL
@@ -47,6 +41,6 @@ export function startFileDownload(
   }, 200);
 }
 
-async function waitUntilWorkerReady() {
+export async function waitUntilWorkerReady() {
   await navigator.serviceWorker.ready;
 }

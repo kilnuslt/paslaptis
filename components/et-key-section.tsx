@@ -1,106 +1,101 @@
-import { useState, useMemo, Dispatch, SetStateAction } from 'react';
-import { Input } from './ui/input';
-import { Checkbox } from './ui/checkbox';
-import { Field, FieldGroup, FieldLabel } from './ui/field';
-import { ZxcvbnFactory, ZxcvbnResult } from '@zxcvbn-ts/core';
-import * as zxcvbnCommonPackage from '@zxcvbn-ts/language-common';
-import * as zxcvbnEnPackage from '@zxcvbn-ts/language-en';
-import { Button } from './ui/button';
+'use client';
 
-const options = {
-  translations: zxcvbnEnPackage.translations,
-  graphs: zxcvbnCommonPackage.adjacencyGraphs,
-  dictionary: {
-    ...zxcvbnCommonPackage.dictionary,
-    ...zxcvbnEnPackage.dictionary,
+import { Dispatch, SetStateAction } from 'react';
+import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
+import { KeyRoundIcon, LockIcon } from 'lucide-react';
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
+import { cn } from '@/lib/utils';
+import EtKeySectionPassword from './et-key-section-password';
+import EtKeySectionPublic from './et-key-section-public';
+
+const ENCRYPTION_METHODS: ReadonlyArray<{
+  value: EncryptionMethod;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'passwordKey',
+    label: 'Password',
+    description: 'Recommended for personal use',
   },
-};
-
-const zxcvbn = new ZxcvbnFactory(options);
-
-function getEntropyBits(result: ZxcvbnResult): number {
-  return Math.round(result.guessesLog10 * Math.log2(10));
-}
+  {
+    value: 'publicKey',
+    label: 'Public key',
+    description: 'Best for sharing',
+  },
+];
 
 export default function EtKeySection({
-  step,
+  handleBack,
   setStep,
 }: {
-  step: number;
+  handleBack: () => void;
   setStep: Dispatch<SetStateAction<number>>;
 }) {
-  const [encryptionMethod, setEncryptionMethod] = useState<'passwordKey' | 'publicKey'>(
-    'passwordKey',
-  );
-  const [password, setPassword] = useState('');
-  const [publicKey, setPublicKey] = useState('');
-
-  const result = useMemo(() => {
-    if (!password) return null;
-    return zxcvbn.check(password);
-  }, [password]);
-
-  const entropy = result ? getEntropyBits(result) : 0;
-  const score = result?.score ?? 0;
+  const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
+  const setEncryptionMethod = useEncryptionStore((s) => s.setEncryptionMethod);
 
   return (
-    <div>
-      <FieldGroup>
-        <div className="flex gap-md">
-          <Field orientation="horizontal">
-            <Checkbox
-              id="passwordKey"
-              checked={encryptionMethod === 'passwordKey'}
-              onCheckedChange={(checked) => checked && setEncryptionMethod('passwordKey')}
-            />
-            <FieldLabel htmlFor="passwordKey">Password-based encryption</FieldLabel>
-          </Field>
-
-          <Field orientation="horizontal">
-            <Checkbox
-              id="publicKey"
-              checked={encryptionMethod === 'publicKey'}
-              onCheckedChange={(checked) => checked && setEncryptionMethod('publicKey')}
-            />
-            <FieldLabel htmlFor="publicKey">Public key encryption</FieldLabel>
-          </Field>
-        </div>
-
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setStep(2);
+      }}
+      noValidate
+    >
+      <FieldGroup className="gap-5">
+        <Field>
+          <FieldLabel id="encryption-method-group-label">Encryption method</FieldLabel>
+          <RadioGroup
+            aria-labelledby="encryption-method-group-label"
+            value={encryptionMethod}
+            onValueChange={(value) => {
+              setEncryptionMethod(value as EncryptionMethod);
+            }}
+            className="grid gap-3 sm:grid-cols-2"
+          >
+            {ENCRYPTION_METHODS.map((option) => (
+              <label
+                key={option.value}
+                className={cn(
+                  'flex cursor-pointer items-start gap-3 rounded-lg border border-input p-3 text-left transition-colors',
+                  'hover:bg-muted/50',
+                  'has-data-checked:border-primary has-data-checked:bg-primary/5',
+                  'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50',
+                )}
+              >
+                <Radio
+                  value={option.value}
+                  className={cn(
+                    'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input transition-colors outline-none',
+                    'data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground',
+                  )}
+                >
+                  <RadioIndicator className="size-1.5 rounded-full bg-current" />
+                </Radio>
+                <span className="flex flex-col gap-0.5">
+                  <span className="flex items-center gap-1.5 text-sm font-medium">
+                    {option.value === 'passwordKey' ? (
+                      <LockIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    ) : (
+                      <KeyRoundIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    )}
+                    {option.label}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{option.description}</span>
+                </span>
+              </label>
+            ))}
+          </RadioGroup>
+        </Field>
         {encryptionMethod === 'passwordKey' && (
-          <>
-            <Input
-              placeholder="Choose a password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              minLength={12}
-            />
-            <div>
-              Entropy: <strong>{entropy} bits</strong>
-            </div>
-          </>
+          <EtKeySectionPassword setStep={setStep} handleBack={handleBack} />
         )}
-
         {encryptionMethod === 'publicKey' && (
-          <Input
-            placeholder="Paste public key"
-            value={publicKey}
-            onChange={(e) => setPublicKey(e.target.value)}
-          />
+          <EtKeySectionPublic setStep={setStep} handleBack={handleBack} />
         )}
       </FieldGroup>
-      <div className="flex gap-xs mt-md">
-        <Button onClick={() => setStep(step - 1)} variant="ghost" hidden={step <= 0}>
-          Back
-        </Button>
-        <Button
-          className="grow"
-          disabled={password.length < 12}
-          onClick={() => setStep(step + 1)}
-          variant="secondary"
-        >
-          Next
-        </Button>
-      </div>
-    </div>
+    </form>
   );
 }

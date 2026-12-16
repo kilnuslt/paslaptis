@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { ThemeProvider } from '@teispace/next-themes';
 import Header from '@/components/header';
 import Footer from '@/components/footer';
+import Script from 'next/script';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -28,6 +29,13 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       className={cn('h-full', 'antialiased', geistSans.variable, geistMono.variable, 'font-sans')}
       suppressHydrationWarning
     >
+      <head>
+        <Script
+          src="//unpkg.com/react-scan/dist/auto.global.js"
+          crossOrigin="anonymous"
+          strategy="beforeInteractive"
+        />
+      </head>
       <body className="min-h-full flex flex-col items-center">
         <ThemeProvider
           attribute="class"

@@ -7,6 +7,10 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { generatePassword } from '@/lib/zxcvbn';
+import { WandSparklesIcon } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
+import { Side } from '@ui-sdk/core';
 
 function InputGroup({ className, ...props }: React.ComponentProps<'div'>) {
   return (
@@ -144,6 +148,37 @@ function InputGroupTextarea({ className, ...props }: React.ComponentProps<'texta
   );
 }
 
+function InputGroupTooltipButton({
+  size = 'icon-xs',
+  label,
+  icon,
+  ...props
+}: {
+  size?: 'icon-xs' | 'icon-sm';
+  label: string;
+  icon: React.ReactElement<{
+    className?: string;
+    'aria-hidden'?: boolean | 'true';
+  }>;
+} & Omit<React.ComponentPropsWithoutRef<typeof InputGroupButton>, 'size'>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        aria-label={label}
+        render={(triggerProps) => (
+          <InputGroupButton {...triggerProps} size={size} {...props}>
+            {React.cloneElement(icon, {
+              'aria-hidden': true,
+              className: 'size-3.5 text-muted-foreground',
+            })}
+          </InputGroupButton>
+        )}
+      />
+      <TooltipContent side="top">{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 export {
   InputGroup,
   InputGroupAddon,
@@ -151,4 +186,5 @@ export {
   InputGroupText,
   InputGroupInput,
   InputGroupTextarea,
+  InputGroupTooltipButton,
 };
