@@ -2,6 +2,7 @@ import { Dispatch, SetStateAction, useState } from 'react';
 import { CheckCircle2Icon, CheckIcon, CopyIcon, RotateCcwIcon } from 'lucide-react';
 import { ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
+import { cn } from '@/lib/utils';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Button } from './ui/button';
 
@@ -46,13 +47,18 @@ export default function EtDownloadSectionCompleted({
         </AlertDescription>
       </Alert>
 
-      <div className="flex flex-col gap-xs sm:flex-row">
+      <div
+        className={cn(
+          'gap-xs',
+          encryptionMethod === 'passwordKey' && 'grid-cols1 grid sm:grid-cols-2',
+        )}
+      >
         {encryptionMethod === 'passwordKey' ? (
           <>
             <Button
               type="button"
               variant="outline"
-              className="grow"
+              className="w-full"
               onClick={() => {
                 void navigator.clipboard.writeText(password).then(() => {
                   setIsCopied(true);
@@ -66,7 +72,7 @@ export default function EtDownloadSectionCompleted({
             <Button
               type="button"
               variant="secondary"
-              className="grow"
+              className="w-full"
               onClick={() => {
                 useFileStore.getState().resetFiles();
                 useEncryptionStore.getState().resetEncryption();
