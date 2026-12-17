@@ -11,84 +11,115 @@ import {
 } from '@ui-sdk/react/file-input';
 import { cn } from 'cn';
 import { FileIcon, TrashIcon, RotateCcwIcon, FileSearchCorner, PaperclipIcon } from 'lucide-react';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { TRANSFORM_TRANSITION } from '@/lib/constants';
 import { useFileStore } from '@/lib/store';
+import { Button, buttonVariants } from '@/components/ui/button';
 
 export default function EtFileSection() {
   const { files, setFiles, resetFiles, controller } = useFileStore();
+  const hasFiles = files.length > 0;
 
   return (
-    <FileInput
-      multiple
-      controller={controller}
-      aria-label="Attach files"
-      className="flex w-full items-start gap-md"
-      value={files}
-      onValueChange={(value) => setFiles(value)}
-    >
-      <FileInputDropzone
-        target="document"
-        data-variant="overlay"
-        className={cn(
-          'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-foreground/25 bg-background p-6 text-center transition-colors',
-          'hover:border-foreground/45 hover:bg-muted/70',
-          'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40',
-          'data-[dragging]:border-foreground data-[dragging]:bg-accent',
-          'data-[drag-reject]:border-destructive data-[drag-reject]:bg-destructive/5',
-          'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
-        )}
+    <MotionConfig reducedMotion="user">
+      <FileInput
+        multiple
+        controller={controller}
+        aria-label="Attach files"
+        className="flex w-full items-start"
+        value={files}
+        onValueChange={(value) => setFiles(value)}
       >
-        <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
-        <p
-          className="text-lg font-medium group-data-[drag-reject]/dropzone:text-destructive"
-          data-slot="hint"
+        <motion.div
+          className="min-w-0 shrink-0"
+          initial={false}
+          animate={{
+            width: hasFiles ? '50%' : '100%',
+            paddingInlineEnd: hasFiles ? '0.75rem' : '0rem',
+          }}
+          transition={TRANSFORM_TRANSITION}
         >
-          Add files
-        </p>
-        <p className="text-sm text-muted-foreground">
-          Drag files, click browse, or paste from clibboard
-        </p>
-        <div className="mt-xs flex gap-xs">
-          <FileInputTrigger className={cn(buttonVariants({ size: 'sm' }))}>
-            <FileSearchCorner aria-hidden="true" />
-            Browse Files
-          </FileInputTrigger>
-          {files.length > 0 && (
-            <Button size="sm" variant="destructive" onClick={() => resetFiles()}>
-              <RotateCcwIcon aria-hidden="true" />
-              Reset
-            </Button>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground">Your files never leave your device</p>
-      </FileInputDropzone>
-      <FileInputList
-        aria-label="Files"
-        className="hidden h-64 w-full flex-col overflow-scroll rounded-xl border bg-card text-sm shadow-xs has-[[data-slot=file-input-item]]:flex"
-      >
-        <FileInputItem className="flex h-10 items-center gap-2.5 border-t px-3 py-2 outline-none first:border-t-0 focus-visible:bg-muted">
-          {({ file }) => (
-            <>
-              <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
-              <span
-                className="shrink-0 text-xs text-muted-foreground tabular-nums"
-                data-slot="hint"
+          <FileInputDropzone
+            target="document"
+            data-variant="overlay"
+            className={cn(
+              'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-foreground/25 bg-background p-6 text-center transition-colors',
+              'hover:border-foreground/45 hover:bg-muted/70',
+              'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40',
+              'data-[dragging]:border-foreground data-[dragging]:bg-accent',
+              'data-[drag-reject]:border-destructive data-[drag-reject]:bg-destructive/5',
+              'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
+            )}
+          >
+            <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
+            <p
+              className="text-lg font-medium group-data-[drag-reject]/dropzone:text-destructive"
+              data-slot="hint"
+            >
+              Add files
+            </p>
+            <p className="w-50 text-sm text-balance text-muted-foreground">
+              Drag files, click browse, or paste from clibboard
+            </p>
+            <div className="mt-xs flex gap-xs">
+              <FileInputTrigger className={cn(buttonVariants({ size: 'sm' }))}>
+                <FileSearchCorner aria-hidden="true" />
+                Browse Files
+              </FileInputTrigger>
+              {hasFiles && (
+                <Button size="sm" variant="destructive" onClick={() => resetFiles()}>
+                  <RotateCcwIcon aria-hidden="true" />
+                  Reset
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">Your files never leave your device</p>
+          </FileInputDropzone>
+        </motion.div>
+        <AnimatePresence initial={false}>
+          {hasFiles && (
+            <motion.div
+              key="file-list"
+              className="min-w-0 flex-1 overflow-x-clip"
+              initial={{ opacity: 0, paddingInlineStart: '0rem' }}
+              animate={{ opacity: 1, paddingInlineStart: '0.75rem' }}
+              exit={{ opacity: 0, paddingInlineStart: '0rem' }}
+              transition={TRANSFORM_TRANSITION}
+            >
+              <FileInputList
+                aria-label="Files"
+                className="flex h-64 w-full flex-col overflow-x-hidden overflow-y-auto rounded-xl border bg-card text-sm shadow-xs"
               >
-                {formatFileSize(file.size)}
-              </span>
-              <FileInputItemRemove
-                className={cn(
-                  buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                  'text-muted-foreground hover:text-red-300',
-                )}
-              >
-                <TrashIcon aria-hidden="true" />
-              </FileInputItemRemove>
-            </>
+                <FileInputItem className="flex h-10 items-center gap-2.5 border-t px-3 py-2 outline-none first:border-t-0 focus-visible:bg-muted">
+                  {({ file }) => (
+                    <>
+                      <FileIcon
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
+                      <span
+                        className="shrink-0 text-xs text-muted-foreground tabular-nums"
+                        data-slot="hint"
+                      >
+                        {formatFileSize(file.size)}
+                      </span>
+                      <FileInputItemRemove
+                        className={cn(
+                          buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+                          'text-muted-foreground hover:text-red-300',
+                        )}
+                      >
+                        <TrashIcon aria-hidden="true" />
+                      </FileInputItemRemove>
+                    </>
+                  )}
+                </FileInputItem>
+              </FileInputList>
+            </motion.div>
           )}
-        </FileInputItem>
-      </FileInputList>
-    </FileInput>
+        </AnimatePresence>
+      </FileInput>
+    </MotionConfig>
   );
 }

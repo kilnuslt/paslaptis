@@ -1,18 +1,10 @@
 'use client';
 
 import { Dispatch, SetStateAction, useEffect, useEffectEvent, useRef, useState } from 'react';
-import {
-  AlertCircleIcon,
-  CheckCircle2Icon,
-  CheckIcon,
-  CopyIcon,
-  DownloadIcon,
-  LinkIcon,
-  LoaderCircleIcon,
-  RotateCcwIcon,
-} from 'lucide-react';
-import { CHUNK_SIZE, ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
+import { AlertCircleIcon, DownloadIcon, LoaderCircleIcon } from 'lucide-react';
+import { CHUNK_SIZE } from '@/lib/constants';
 import { useEncryptionStore, useFileStore, type EncryptionMethod } from '@/lib/store';
+import EtDownloadSectionCompleted from './et-download-section-completed';
 import EtDownloadSectionEncrypting from './et-download-section-encrypting';
 import EtDownloadSectionOverview from './et-download-section-overview';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -24,7 +16,6 @@ import type { SwCommand, SwReply } from '@/types/sw.types';
 const NEXT_FILE_DELAY_MS = 500;
 const WORKER_PING_MS = 15_000;
 const CONTROLLER_WAIT_MS = 2000;
-const COPY_FEEDBACK_MS = 2000;
 
 interface EncryptionRun {
   id: number;
@@ -85,15 +76,12 @@ export default function EtDownloadSection({
   setStep: Dispatch<SetStateAction<number>>;
 }) {
   const files = useFileStore((s) => s.files);
-  const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
 
   const [status, setStatus] = useState<DownloadStatus>({ phase: 'idle' });
-  const [copiedAction, setCopiedAction] = useState<'password' | 'link' | null>(null);
 
   const runRef = useRef<EncryptionRun | null>(null);
   const runIdRef = useRef(0);
   const nextFileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
     const run = runRef.current;
@@ -136,9 +124,6 @@ export default function EtDownloadSection({
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleMessage);
       clearNextFileTimer();
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
       if (runRef.current) {
         runRef.current.cancelled = true;
         runRef.current = null;
@@ -364,104 +349,8 @@ export default function EtDownloadSection({
     void prepareCurrentFile(run);
   }
 
-  async function copyToClipboard(kind: 'password' | 'link') {
-    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-
-    const { password, publicKey } = useEncryptionStore.getState();
-    const text =
-      kind === 'password'
-        ? password
-        : `${window.location.origin}/?tab=encryption&publicKey=${encodeURIComponent(publicKey.trim())}`;
-
-    if (!text) return;
-
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedAction(kind);
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedAction(null);
-      }, COPY_FEEDBACK_MS);
-    } catch {
-      setCopiedAction(null);
-    }
-  }
-
-  if (status.phase === 'completed') {
-    return (
-      <div className="flex flex-col gap-4">
-        <Alert>
-          <CheckCircle2Icon className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          <AlertTitle>Encryption complete</AlertTitle>
-          <AlertDescription>
-            <p>
-              {status.encryptedCount === 1
-                ? 'Your encrypted file has been downloaded.'
-                : `All ${status.encryptedCount} encrypted files have been downloaded.`}
-            </p>
-            {encryptionMethod === 'publicKey' ? (
-              <p className="mt-1">
-                Send the encrypted <code>{ENCRYPTED_FILE_EXTENSION}</code>{' '}
-                {status.encryptedCount === 1 ? 'file' : 'files'} to the recipient. Only the matching
-                private key can decrypt {status.encryptedCount === 1 ? 'it' : 'them'}.
-              </p>
-            ) : (
-              <p className="mt-1">
-                Share the password with the recipient through a separate secure channel.
-              </p>
-            )}
-          </AlertDescription>
-        </Alert>
-
-        <div className="grid gap-xs sm:grid-cols-2">
-          {encryptionMethod === 'passwordKey' ? (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={() => void copyToClipboard('password')}
-            >
-              {copiedAction === 'password' ? (
-                <CheckIcon aria-hidden="true" />
-              ) : (
-                <CopyIcon aria-hidden="true" />
-              )}
-              {copiedAction === 'password' ? 'Password copied' : 'Copy password'}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={() => void copyToClipboard('link')}
-            >
-              {copiedAction === 'link' ? (
-                <CheckIcon aria-hidden="true" />
-              ) : (
-                <LinkIcon aria-hidden="true" />
-              )}
-              {copiedAction === 'link' ? 'Link copied' : 'Copy public key link'}
-            </Button>
-          )}
-
-          <Button
-            type="button"
-            variant="secondary"
-            className="w-full"
-            onClick={() => {
-              useFileStore.getState().resetFiles();
-              useEncryptionStore.getState().resetEncryption();
-              setStep(0);
-            }}
-          >
-            <RotateCcwIcon aria-hidden="true" />
-            Encrypt more files
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  if (status.phase === 'completed')
+    return <EtDownloadSectionCompleted status={status} setStep={setStep} />;
 
   return (
     <div className="flex flex-col gap-4">

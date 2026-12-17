@@ -5,15 +5,12 @@ import {
   ProgressTrack,
   ProgressValue,
 } from '@ui-sdk/react/progress';
-import { useFileStore } from '@/lib/store';
 import { Alert, AlertDescription } from './ui/alert';
 
 import { DownloadStatus } from '@/types/sw-client.types';
 
 export default function EtDownloadSectionEncrypting({ status }: { status: DownloadStatus }) {
   if (!(status.phase === 'encrypting')) return null;
-
-  const files = useFileStore((s) => s.files);
 
   return (
     <div className="flex flex-col gap-3">

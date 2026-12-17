@@ -1,11 +1,11 @@
 'use client';
 
 import { useState } from 'react';
+import { useFileStore } from '@/lib/store';
 import EtDownloadSection from '@/components/et-download-section';
 import EtFileSection from '@/components/et-file-section';
 import EtKeySection from '@/components/et-key-section';
 import { Button } from '@/components/ui/button';
-import { useFileStore } from '@/lib/store';
 
 export default function EncryptionTab() {
   const files = useFileStore((e) => e.files);
@@ -31,9 +31,7 @@ export default function EncryptionTab() {
           </Button>
         </div>
       ) : null}
-
       {step === 1 ? <EtKeySection handleBack={handleBack} setStep={setStep} /> : null}
-
       {step === 2 ? <EtDownloadSection onBack={handleBack} setStep={setStep} /> : null}
     </div>
   );

@@ -38,9 +38,9 @@ export default function EtDownloadSectionOverview() {
         aria-label="Files to encrypt"
         className="max-h-48 overflow-y-auto rounded-lg border bg-background text-sm"
       >
-        {files.map((file) => (
+        {files.map((file, index) => (
           <li
-            key={`${file.name}:${file.size}:${file.lastModified}`}
+            key={`${file.name}:${file.size}:${file.lastModified}:${index}`}
             className="flex items-center gap-2.5 border-t px-3 py-2 first:border-t-0"
           >
             <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

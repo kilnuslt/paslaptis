@@ -1,0 +1,98 @@
+import { Dispatch, SetStateAction, useState } from 'react';
+import { CheckCircle2Icon, CheckIcon, CopyIcon, RotateCcwIcon } from 'lucide-react';
+import { ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
+import { useEncryptionStore, useFileStore } from '@/lib/store';
+import { Alert, AlertDescription, AlertTitle } from './ui/alert';
+import { Button } from './ui/button';
+
+import { DownloadStatus } from '@/types/sw-client.types';
+
+export default function EtDownloadSectionCompleted({
+  status,
+  setStep,
+}: {
+  status: DownloadStatus;
+  setStep: Dispatch<SetStateAction<number>>;
+}) {
+  if (!(status.phase === 'completed')) return null;
+
+  const password = useEncryptionStore((s) => s.password);
+  const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
+
+  const [isCopied, setIsCopied] = useState(false);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Alert>
+        <CheckCircle2Icon className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <AlertTitle>Encryption complete</AlertTitle>
+        <AlertDescription>
+          <p>
+            {status.encryptedCount === 1
+              ? 'Your encrypted file has been downloaded.'
+              : `All ${status.encryptedCount} encrypted files have been downloaded.`}
+          </p>
+          {encryptionMethod === 'publicKey' ? (
+            <p className="mt-1">
+              Send the encrypted <code>{ENCRYPTED_FILE_EXTENSION}</code>{' '}
+              {status.encryptedCount === 1 ? 'file' : 'files'} to the recipient. Only the matching
+              private key can decrypt {status.encryptedCount === 1 ? 'it' : 'them'}.
+            </p>
+          ) : (
+            <p className="mt-1">
+              Share the password with the recipient through a separate secure channel.
+            </p>
+          )}
+        </AlertDescription>
+      </Alert>
+
+      <div className="flex flex-col gap-xs sm:flex-row">
+        {encryptionMethod === 'passwordKey' ? (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              className="grow"
+              onClick={() => {
+                void navigator.clipboard.writeText(password).then(() => {
+                  setIsCopied(true);
+                  setTimeout(() => setIsCopied(false), 1000);
+                });
+              }}
+            >
+              {isCopied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+              {isCopied ? 'Password copied' : 'Copy password'}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="grow"
+              onClick={() => {
+                useFileStore.getState().resetFiles();
+                useEncryptionStore.getState().resetEncryption();
+                setStep(0);
+              }}
+            >
+              <RotateCcwIcon aria-hidden="true" />
+              Encrypt more files
+            </Button>
+          </>
+        ) : (
+          <Button
+            type="button"
+            variant="secondary"
+            className="w-full"
+            onClick={() => {
+              useFileStore.getState().resetFiles();
+              useEncryptionStore.getState().resetEncryption();
+              setStep(0);
+            }}
+          >
+            <RotateCcwIcon aria-hidden="true" />
+            Encrypt more files
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
