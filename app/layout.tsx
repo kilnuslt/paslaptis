@@ -1,17 +1,14 @@
-import { ThemeProvider } from '@teispace/next-themes';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { Geist_Mono, Manrope } from 'next/font/google';
 import './globals.css';
 import Script from 'next/script';
+import { ThemeProvider } from '@teispace/next-themes';
+import { cn } from '@/lib/utils';
 import Footer from '@/components/footer';
 import Header from '@/components/header';
-import { cn } from '@/lib/utils';
 
 import type { Metadata } from 'next';
 
-const geistSans = Geist({
-  variable: '--font-geist-sans',
-  subsets: ['latin-ext'],
-});
+const plusJakarta = Manrope({ variable: '--font-manrope-sans', subsets: ['latin-ext'] });
 
 const geistMono = Geist_Mono({
   variable: '--font-geist-mono',
@@ -27,7 +24,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html
       lang="en"
-      className={cn('h-full', 'antialiased', geistSans.variable, geistMono.variable, 'font-sans')}
+      className={cn('h-full', 'antialiased', geistMono.variable, plusJakarta.variable, 'font-sans')}
       suppressHydrationWarning
     >
       <head>

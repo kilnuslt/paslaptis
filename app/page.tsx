@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { ArrowDownAZ, ArrowUp01 } from 'lucide-react';
 import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -29,11 +30,13 @@ export default function Home() {
         <h2>File encryption</h2>
       </div>
       <Tabs defaultValue="encrypt">
-        <TabsList className="h-15! w-full border border-border p-1.25">
-          <TabsTrigger value="encrypt" className="h-full border-0 text-lg font-normal">
+        <TabsList className="w-full">
+          <TabsTrigger value="encrypt" className="h-full border-0">
+            <ArrowUp01 />
             Encryption
           </TabsTrigger>
-          <TabsTrigger value="decrypt" className="h-full border-0 text-lg font-normal">
+          <TabsTrigger value="decrypt" className="h-full border-0">
+            <ArrowDownAZ />
             Decryption
           </TabsTrigger>
         </TabsList>

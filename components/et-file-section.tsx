@@ -43,7 +43,7 @@ export default function EtFileSection() {
             target="document"
             data-variant="overlay"
             className={cn(
-              'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-foreground/25 bg-background p-6 text-center transition-colors',
+              'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-border bg-background p-6 text-center transition-colors',
               'hover:border-foreground/45 hover:bg-muted/70',
               'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40',
               'data-[dragging]:border-foreground data-[dragging]:bg-accent',
