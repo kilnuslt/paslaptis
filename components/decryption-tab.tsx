@@ -1,16 +1,6 @@
 'use client';
 
 import {
-  Suspense,
-  useEffect,
-  useEffectEvent,
-  useReducer,
-  useRef,
-  type DragEvent,
-  type ReactNode,
-} from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import {
   CheckIcon,
   DownloadIcon,
   EyeIcon,
@@ -25,6 +15,16 @@ import {
   UploadIcon,
   XIcon,
 } from 'lucide-react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import {
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
@@ -37,6 +37,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { CHUNK_SIZE, SIGNATURES, STREAM_ABYTES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
+
 import type { WorkerCommand } from '@/types/sw.types';
 
 const KEY_FILE_LIMIT = 1_000_000;

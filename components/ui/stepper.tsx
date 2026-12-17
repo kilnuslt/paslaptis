@@ -1,8 +1,8 @@
 'use client';
 
-import * as React from 'react';
 import { tabs } from '@ui-sdk/core/tabs';
 import { createParts } from '@ui-sdk/react/primitive';
+import * as React from 'react';
 import { cn } from '@/lib/utils'; // or your cn helper
 
 // ---------------------------------------------------------------------------
@@ -192,7 +192,7 @@ function StepperTrigger({
       data-slot="stepper-trigger"
       className={cn(
         'inline-flex cursor-pointer items-center gap-2.5 rounded-full outline-none',
-        'focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:z-10 focus-visible:ring-3',
+        'focus-visible:z-10 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
         'disabled:pointer-events-none disabled:opacity-60',
         className,
       )}
@@ -231,7 +231,7 @@ function StepperSeparator({ className, ...props }: React.ComponentProps<'div'>) 
     <div
       data-slot="stepper-separator"
       className={cn(
-        'bg-muted m-0.5',
+        'm-0.5 bg-muted',
         'group-data-[orientation=horizontal]/stepper-nav:h-0.5 group-data-[orientation=horizontal]/stepper-nav:flex-1',
         'group-data-[orientation=vertical]/stepper-nav:h-12 group-data-[orientation=vertical]/stepper-nav:w-0.5',
         className,
@@ -245,7 +245,7 @@ function StepperTitle({ className, ...props }: React.ComponentProps<'h3'>) {
   return (
     <h3
       data-slot="stepper-title"
-      className={cn('text-sm font-medium leading-none', className)}
+      className={cn('text-sm leading-none font-medium', className)}
       {...props}
     />
   );
@@ -255,7 +255,7 @@ function StepperDescription({ className, ...props }: React.ComponentProps<'div'>
   return (
     <div
       data-slot="stepper-description"
-      className={cn('text-muted-foreground text-sm', className)}
+      className={cn('text-sm text-muted-foreground', className)}
       {...props}
     />
   );

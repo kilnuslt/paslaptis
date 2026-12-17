@@ -1,7 +1,7 @@
 'use client';
 
-import { Dispatch, SetStateAction, useState } from 'react';
 import { DownloadIcon, InfoIcon, RefreshCwIcon, XIcon } from 'lucide-react';
+import { Dispatch, SetStateAction, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible';
@@ -12,9 +12,9 @@ import {
   InputGroupInput,
   InputGroupTooltipButton,
 } from '@/components/ui/input-group';
-import { startFileDownload } from '@/lib/utils';
 import { generateAsymmetricKeys } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
+import { startFileDownload } from '@/lib/utils';
 
 export function KeyPairGeneration({
   open,
@@ -39,10 +39,10 @@ export function KeyPairGeneration({
 
   return (
     <div aria-hidden={!open} hidden={!open}>
-      <Card className="py-sm px-md">
+      <Card className="px-md py-sm">
         <CardContent className="gap-4 p-0">
-          <CardHeader className="p-0 items-start flex justify-between">
-            <div className="flex gap-xs items-center">
+          <CardHeader className="flex items-start justify-between p-0">
+            <div className="flex items-center gap-xs">
               <InfoIcon className="size-4" />
               <CardTitle>Public/private key pair generation:</CardTitle>
             </div>
@@ -69,7 +69,7 @@ export function KeyPairGeneration({
                   placeholder="Public key"
                   autoComplete="off"
                   spellCheck={false}
-                  className="font-mono cursor-pointer"
+                  className="cursor-pointer font-mono"
                   onClick={() => {
                     void navigator.clipboard.writeText(generatedPublicKey);
                   }}
@@ -98,7 +98,7 @@ export function KeyPairGeneration({
                   autoComplete="off"
                   spellCheck={false}
                   aria-describedby="generatedPrivateKey-notice"
-                  className="font-mono cursor-pointer"
+                  className="cursor-pointer font-mono"
                   onClick={() => {
                     void navigator.clipboard.writeText(generatedPrivateKey);
                   }}

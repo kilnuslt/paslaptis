@@ -1,7 +1,7 @@
-import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
-import { argon2idAsync } from '@noble/hashes/argon2.js';
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 
 export function generateAsymmetricKeys() {
   const keys = ml_kem1024_p384.keygen();

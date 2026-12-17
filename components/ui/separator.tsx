@@ -1,8 +1,8 @@
 'use client';
 
-import * as React from 'react';
 import { Separator as SeparatorPrimitive } from '@ui-sdk/react/separator';
 import { cn } from 'cn';
+import * as React from 'react';
 
 function Separator({
   className,

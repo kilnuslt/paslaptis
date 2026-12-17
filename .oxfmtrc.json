@@ -3,8 +3,56 @@
   "trailingComma": "all",
   "singleQuote": true,
   "ignorePatterns": [],
+  "sortImports": {
+    "newlinesBetween": false,
+    "customGroups": [
+      {
+        "groupName": "global",
+        "modifiers": ["value"],
+        "elementNamePattern": [
+          "react",
+          "react/**",
+          "react-dom",
+          "react-dom/**",
+          "next",
+          "next/**",
+          "bun",
+          "bun:*"
+        ]
+      },
+      {
+        "groupName": "lib",
+        "modifiers": ["value"],
+        "elementNamePattern": ["@/lib/**", "../lib/**", "./lib/**"]
+      },
+      {
+        "groupName": "ui",
+        "modifiers": ["value"],
+        "elementNamePattern": [
+          "@/components/**",
+          "../components/**",
+          "./components/**",
+          "./ui/**",
+          "../ui/**"
+        ]
+      },
+      {
+        "groupName": "types",
+        "elementNamePattern": ["@/types/**", "../types/**", "./types/**"]
+      }
+    ],
+    "groups": [
+      ["value-builtin", "global"],
+      "value-external",
+      ["lib", "value-internal"],
+      ["ui", "value-parent", "value-sibling", "value-index"],
+      { "newlinesBetween": true },
+      ["type-import", "types"],
+      "unknown"
+    ]
+  },
   "sortTailwindcss": {
-    "stylesheet": "./path/to/stylesheet.css",
+    "stylesheet": "./app/globals.css",
     "functions": ["clsx", "cn"],
     "preserveWhitespace": true
   }

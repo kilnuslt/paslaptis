@@ -1,12 +1,12 @@
 import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
+import { ChangeEvent, Dispatch, SetStateAction, useMemo, useRef, useState } from 'react';
 import { KeyPairGeneration } from './key-pair-generation';
+import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-import { ChangeEvent, Dispatch, SetStateAction, useMemo, useRef, useState } from 'react';
-import { useEncryptionStore } from '@/lib/store';
 import { validateRemotePublicKey } from '@/lib/crypto';
-import { Button } from './ui/button';
+import { useEncryptionStore } from '@/lib/store';
 
 export default function EtKeySectionPublic({
   setStep,
@@ -104,7 +104,7 @@ export default function EtKeySectionPublic({
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
-        <div className="flex justify-between items-start h-5">
+        <div className="flex h-5 items-start justify-between">
           {keyFileError ? (
             <FieldError>{keyFileError}</FieldError>
           ) : !hasPublicKey ? (
@@ -112,7 +112,7 @@ export default function EtKeySectionPublic({
               Only the holder of the matching private key will be able to decrypt these files.
             </FieldDescription>
           ) : isPublicKeyValid ? (
-            <FieldDescription className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 h-5">
+            <FieldDescription className="flex h-5 items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
               <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
               Valid MLKEM1024-P384 public key
             </FieldDescription>

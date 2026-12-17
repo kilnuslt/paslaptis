@@ -1,9 +1,9 @@
 'use client';
 
-import * as React from 'react';
 import * as TabsPrimitive from '@ui-sdk/react/tabs';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
+import * as React from 'react';
 
 function Tabs({
   className,

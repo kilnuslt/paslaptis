@@ -7,7 +7,9 @@
     "dev": "next dev",
     "build": "bun build ./lib/service-worker.ts --outfile ./public/sw.js --target browser --minify && next build",
     "start": "next start",
-    "test": "bun test"
+    "test": "bun test",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
   },
   "dependencies": {
     "@noble/ciphers": "^2.5.0",
@@ -23,6 +25,7 @@
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
     "lucide-react": "^1.92.0",
+    "motion": "^15.0.3",
     "next": "16.5.2",
     "qrcode": "^1.5.4",
     "react": "19.3.1",

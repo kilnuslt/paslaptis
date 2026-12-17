@@ -1,7 +1,5 @@
 'use client';
 
-import { Button, buttonVariants } from '@/components/ui/button';
-import { useFileStore } from '@/lib/store';
 import {
   FileInput,
   FileInputDropzone,
@@ -12,15 +10,9 @@ import {
   formatFileSize,
 } from '@ui-sdk/react/file-input';
 import { cn } from 'cn';
-import {
-  FileIcon,
-  UploadIcon,
-  TrashIcon,
-  RotateCcwIcon,
-  ArrowUpToLine,
-  FileSearchCorner,
-  PaperclipIcon,
-} from 'lucide-react';
+import { FileIcon, TrashIcon, RotateCcwIcon, FileSearchCorner, PaperclipIcon } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { useFileStore } from '@/lib/store';
 
 export default function EtFileSection() {
   const { files, setFiles, resetFiles, controller } = useFileStore();
@@ -38,7 +30,7 @@ export default function EtFileSection() {
         target="document"
         data-variant="overlay"
         className={cn(
-          'group/dropzone flex w-full h-64 flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-foreground/25 bg-background p-6 text-center transition-colors',
+          'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-foreground/25 bg-background p-6 text-center transition-colors',
           'hover:border-foreground/45 hover:bg-muted/70',
           'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40',
           'data-[dragging]:border-foreground data-[dragging]:bg-accent',
@@ -48,7 +40,7 @@ export default function EtFileSection() {
       >
         <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
         <p
-          className="font-medium text-lg group-data-[drag-reject]/dropzone:text-destructive"
+          className="text-lg font-medium group-data-[drag-reject]/dropzone:text-destructive"
           data-slot="hint"
         >
           Add files
@@ -56,7 +48,7 @@ export default function EtFileSection() {
         <p className="text-sm text-muted-foreground">
           Drag files, click browse, or paste from clibboard
         </p>
-        <div className="flex gap-xs mt-xs">
+        <div className="mt-xs flex gap-xs">
           <FileInputTrigger className={cn(buttonVariants({ size: 'sm' }))}>
             <FileSearchCorner aria-hidden="true" />
             Browse Files

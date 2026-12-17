@@ -1,25 +1,24 @@
+import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from '@ui-sdk/react/meter';
 import {
   PasswordInput,
   PasswordInputControl,
   PasswordInputToggle,
 } from '@ui-sdk/react/password-input';
+import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import { cn } from 'cn';
 import { EyeIcon, EyeOffIcon, WandSparklesIcon } from 'lucide-react';
+import { Dispatch, SetStateAction, useEffect, useState } from 'react';
+import { Button } from './ui/button';
 import { Field, FieldDescription, FieldLabel } from './ui/field';
-import { InputGroupButton, InputGroupTooltipButton } from './ui/input-group';
+import { InputGroupTooltipButton } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { useEncryptionStore } from '@/lib/store';
-import { Dispatch, SetStateAction, useEffect, useState } from 'react';
-import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import {
   generatePassword,
   getEntropyBits,
   loadPasswordEvaluator,
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
-import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from '@ui-sdk/react/meter';
-import { Button } from './ui/button';
-import { WandIcon } from 'lucide-react/dist/lucide-react.suffixed.js';
 
 const MIN_PASSWORD_LENGTH = 12;
 
@@ -83,7 +82,7 @@ export default function EtKeySectionPassword({
                 render={
                   <PasswordInputToggle
                     aria-label="Show password"
-                    className="inline-flex size-6 items-center justify-center rounded-[calc(var(--radius)-5px)] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring outline-none [&_svg]:size-3.5"
+                    className="inline-flex size-6 items-center justify-center rounded-[calc(var(--radius)-5px)] text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5"
                   />
                 }
               >
@@ -111,7 +110,7 @@ export default function EtKeySectionPassword({
           </div>
         </PasswordInput>
         {password ? (
-          <div className="flex flex-col gap-1.5 h-7">
+          <div className="flex h-7 flex-col gap-1.5">
             <Meter
               value={zxcvbnResult ? score : 0}
               min={0}
@@ -147,7 +146,7 @@ export default function EtKeySectionPassword({
               <MeterTrack className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                 <MeterIndicator
                   className={cn(
-                    'h-full rounded-full transition-[width,background-color] duration-200 bg-mist-500',
+                    'h-full rounded-full bg-mist-500 transition-[width,background-color] duration-200',
                     score === 1 && 'bg-red-500',
                     score === 2 && 'bg-amber-600',
                     score === 3 && 'bg-emerald-500',

@@ -1,6 +1,8 @@
 /// <reference lib="WebWorker" />
 
-import { after, isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
+import { clean, randomBytes } from '@noble/ciphers/utils.js';
+import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_DELAY_MS,
@@ -15,9 +17,6 @@ import {
   STREAM_HEADER_BYTES,
   SYMMETRIC_FILE_HEADER_BYTES,
 } from './constants';
-import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
-import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
-import { clean, randomBytes } from '@noble/ciphers/utils.js';
 import {
   deriveFileKey,
   deriveKeyFromPassword,
@@ -38,6 +37,7 @@ import {
   TAG_FINAL,
   TAG_MESSAGE,
 } from './crypto-secretstream';
+import { after, isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
 
 const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 

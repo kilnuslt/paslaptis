@@ -1,11 +1,12 @@
-import type { Metadata } from 'next';
+import { ThemeProvider } from '@teispace/next-themes';
 import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
-import { cn } from '@/lib/utils';
-import { ThemeProvider } from '@teispace/next-themes';
-import Header from '@/components/header';
-import Footer from '@/components/footer';
 import Script from 'next/script';
+import Footer from '@/components/footer';
+import Header from '@/components/header';
+import { cn } from '@/lib/utils';
+
+import type { Metadata } from 'next';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -36,7 +37,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
           strategy="beforeInteractive"
         />
       </head>
-      <body className="min-h-full flex flex-col items-center">
+      <body className="flex min-h-full flex-col items-center">
         <ThemeProvider
           attribute="class"
           defaultTheme="system"
@@ -44,7 +45,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
           disableTransitionOnChange
         >
           <Header />
-          <main className="max-w-3xl w-full px-5">{children}</main>
+          <main className="w-full max-w-3xl px-5">{children}</main>
           <Footer />
         </ThemeProvider>
       </body>

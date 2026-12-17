@@ -1,16 +1,15 @@
 'use client';
 
-import * as React from 'react';
+import { Side } from '@ui-sdk/core';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
-
+import { WandSparklesIcon } from 'lucide-react';
+import * as React from 'react';
+import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { generatePassword } from '@/lib/zxcvbn';
-import { WandSparklesIcon } from 'lucide-react';
-import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
-import { Side } from '@ui-sdk/core';
 
 function InputGroup({ className, ...props }: React.ComponentProps<'div'>) {
   return (

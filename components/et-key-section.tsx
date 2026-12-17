@@ -1,13 +1,13 @@
 'use client';
 
-import { Dispatch, SetStateAction } from 'react';
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
 import { KeyRoundIcon, LockIcon } from 'lucide-react';
+import { Dispatch, SetStateAction } from 'react';
+import EtKeySectionPassword from './et-key-section-password';
+import EtKeySectionPublic from './et-key-section-public';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
 import { cn } from '@/lib/utils';
-import EtKeySectionPassword from './et-key-section-password';
-import EtKeySectionPublic from './et-key-section-public';
 
 const ENCRYPTION_METHODS: ReadonlyArray<{
   value: EncryptionMethod;

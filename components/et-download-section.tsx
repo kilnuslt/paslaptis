@@ -1,6 +1,5 @@
 'use client';
 
-import { Dispatch, SetStateAction, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { formatFileSize } from '@ui-sdk/react/file-input';
 import {
   Progress,
@@ -22,11 +21,13 @@ import {
   LockIcon,
   RotateCcwIcon,
 } from 'lucide-react';
+import { Dispatch, SetStateAction, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { CHUNK_SIZE, ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
 import { useEncryptionStore, useFileStore, type EncryptionMethod } from '@/lib/store';
 import { toEncryptedFilename } from '@/lib/utils';
+
 import type { SwCommand, SwReply } from '@/types/sw.types';
 
 const NEXT_FILE_DELAY_MS = 1000;
