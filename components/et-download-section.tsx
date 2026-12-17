@@ -1,36 +1,27 @@
 'use client';
 
-import { formatFileSize } from '@ui-sdk/react/file-input';
-import {
-  Progress,
-  ProgressIndicator,
-  ProgressLabel,
-  ProgressTrack,
-  ProgressValue,
-} from '@ui-sdk/react/progress';
+import { Dispatch, SetStateAction, useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
-  FileIcon,
-  KeyRoundIcon,
   LinkIcon,
   LoaderCircleIcon,
-  LockIcon,
   RotateCcwIcon,
 } from 'lucide-react';
-import { Dispatch, SetStateAction, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { CHUNK_SIZE, ENCRYPTED_FILE_EXTENSION } from '@/lib/constants';
 import { useEncryptionStore, useFileStore, type EncryptionMethod } from '@/lib/store';
-import { toEncryptedFilename } from '@/lib/utils';
+import EtDownloadSectionEncrypting from './et-download-section-encrypting';
+import EtDownloadSectionOverview from './et-download-section-overview';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 
+import { DownloadStatus } from '@/types/sw-client.types';
 import type { SwCommand, SwReply } from '@/types/sw.types';
 
-const NEXT_FILE_DELAY_MS = 1000;
+const NEXT_FILE_DELAY_MS = 500;
 const WORKER_PING_MS = 15_000;
 const CONTROLLER_WAIT_MS = 2000;
 const COPY_FEEDBACK_MS = 2000;
@@ -44,24 +35,6 @@ interface EncryptionRun {
   fileIndex: number;
   offset: number;
   cancelled: boolean;
-}
-
-type DownloadStatus =
-  | { phase: 'idle' }
-  | {
-      phase: 'encrypting';
-      fileIndex: number;
-      totalFiles: number;
-      fileName: string;
-      percent: number | null;
-    }
-  | { phase: 'completed'; encryptedCount: number }
-  | { phase: 'error'; message: string; returnToKeys: boolean };
-
-function parseSwReply(event: MessageEvent): SwReply | undefined {
-  const data: unknown = event.data;
-  if (typeof data !== 'object' || data === null || !('reply' in data)) return undefined;
-  return typeof data.reply === 'string' ? (data.reply as SwReply) : undefined;
 }
 
 function waitForController(timeoutMs: number): Promise<void> {
@@ -104,33 +77,13 @@ async function getActiveServiceWorker(): Promise<ServiceWorker> {
 
   return controller;
 }
-
-function postWorkerCommand(
-  worker: ServiceWorker,
-  command: SwCommand,
-  transfer?: Transferable[],
-): void {
-  if (transfer) {
-    worker.postMessage(command, transfer);
-    return;
-  }
-  worker.postMessage(command);
-}
-
-function triggerFileDownload(): void {
-  const id =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  window.open(`/file?download=${id}`, '_self');
-}
-
-interface EtDownloadSectionProps {
+export default function EtDownloadSection({
+  onBack,
+  setStep,
+}: {
   onBack: () => void;
   setStep: Dispatch<SetStateAction<number>>;
-}
-
-export default function EtDownloadSection({ onBack, setStep }: EtDownloadSectionProps) {
+}) {
   const files = useFileStore((s) => s.files);
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
 
@@ -142,7 +95,57 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
   const nextFileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
+    const run = runRef.current;
+    if (!run || run.cancelled) return;
+
+    const source =
+      typeof ServiceWorker !== 'undefined' && event.source instanceof ServiceWorker
+        ? event.source
+        : null;
+
+    switch (event.data.reply as SwReply) {
+      case 'FILE_PREPARED_ENCRYPTION':
+        void sendInitialChunk(run, source);
+        break;
+      case 'ENCRYPTION_CONTINUE':
+        void sendNextChunk(run, source);
+        break;
+      case 'ENCRYPTION_FINISHED':
+        handleFileFinished(run);
+        break;
+      case 'INVALID_REMOTE_PUBLIC_KEY':
+        abortRun("The recipient's public key is invalid.", true);
+        break;
+      case 'INVALID_PASSWORD':
+        abortRun('The encryption password is invalid.', true);
+        break;
+      default:
+        break;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleMessage = (event: Event) => {
+      onWorkerMessage(event as MessageEvent);
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+      clearNextFileTimer();
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      if (runRef.current) {
+        runRef.current.cancelled = true;
+        runRef.current = null;
+      }
+    };
+  }, []);
+
   const isEncrypting = status.phase === 'encrypting';
 
   function clearNextFileTimer() {
@@ -192,8 +195,8 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
     const file = run.files[run.fileIndex];
     if (!file || run.cancelled || runRef.current?.id !== run.id) return;
 
-    // Triggering /file before posting INIT_* lets the SW fetch handler register the stream controller during CHUNK_DELAY_MS.
-    triggerFileDownload();
+    const id = crypto.randomUUID();
+    window.open(`/file?download=${id}`, '_self');
 
     try {
       const worker = source ?? (await getActiveServiceWorker());
@@ -297,57 +300,6 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
     runRef.current = null;
     setStatus({ phase: 'completed', encryptedCount: run.files.length });
   }
-
-  const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
-    const run = runRef.current;
-    if (!run || run.cancelled) return;
-
-    const source =
-      typeof ServiceWorker !== 'undefined' && event.source instanceof ServiceWorker
-        ? event.source
-        : null;
-
-    switch (parseSwReply(event)) {
-      case 'FILE_PREPARED_ENCRYPTION':
-        void sendInitialChunk(run, source);
-        break;
-      case 'ENCRYPTION_CONTINUE':
-        void sendNextChunk(run, source);
-        break;
-      case 'ENCRYPTION_FINISHED':
-        handleFileFinished(run);
-        break;
-      case 'INVALID_REMOTE_PUBLIC_KEY':
-        abortRun("The recipient's public key is invalid.", true);
-        break;
-      case 'INVALID_PASSWORD':
-        abortRun('The encryption password is invalid.', true);
-        break;
-      default:
-        break;
-    }
-  });
-
-  useEffect(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-
-    const handleMessage = (event: Event) => {
-      onWorkerMessage(event as MessageEvent);
-    };
-    navigator.serviceWorker.addEventListener('message', handleMessage);
-
-    return () => {
-      navigator.serviceWorker.removeEventListener('message', handleMessage);
-      clearNextFileTimer();
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      if (runRef.current) {
-        runRef.current.cancelled = true;
-        runRef.current = null;
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (!isEncrypting || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -513,87 +465,8 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <span className="font-medium">
-            {files.length === 1
-              ? '1 file ready to encrypt'
-              : `${files.length} files ready to encrypt`}
-          </span>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {formatFileSize(totalBytes)}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {encryptionMethod === 'publicKey' ? (
-            <>
-              <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Public key encryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
-            </>
-          ) : (
-            <>
-              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Password-based encryption (Argon2id + XChaCha20-Poly1305)</span>
-            </>
-          )}
-        </div>
-
-        <ul
-          aria-label="Files to encrypt"
-          className="max-h-48 overflow-y-auto rounded-lg border bg-background text-sm"
-        >
-          {files.map((file) => (
-            <li
-              key={`${file.name}:${file.size}:${file.lastModified}`}
-              className="flex items-center gap-2.5 border-t px-3 py-2 first:border-t-0"
-            >
-              <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate font-medium">
-                {toEncryptedFilename(file.name)}
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                {formatFileSize(file.size)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      {status.phase === 'encrypting' ? (
-        <div className="flex flex-col gap-3">
-          <Progress
-            value={status.percent}
-            min={0}
-            max={100}
-            getValueLabel={(val, details) =>
-              val === null
-                ? `Encrypting ${status.fileName}`
-                : `Encrypting ${status.fileName}, ${details.formatted}`
-            }
-            className="flex flex-col gap-1.5"
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <ProgressLabel className="min-w-0 truncate font-medium">
-                {status.totalFiles > 1
-                  ? `Encrypting ${status.fileIndex + 1}/${status.totalFiles}: ${status.fileName}`
-                  : `Encrypting ${status.fileName}`}
-              </ProgressLabel>
-              <ProgressValue className="shrink-0 text-muted-foreground tabular-nums">
-                {(state) => (state.value === null ? 'Working…' : state.text)}
-              </ProgressValue>
-            </div>
-            <ProgressTrack className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <ProgressIndicator className="h-full rounded-full bg-primary transition-[width] duration-200 data-indeterminate:w-1/3 data-indeterminate:animate-pulse" />
-            </ProgressTrack>
-          </Progress>
-
-          <Alert>
-            <AlertDescription>Do not close this page until the download finishes.</AlertDescription>
-          </Alert>
-        </div>
-      ) : null}
-
+      <EtDownloadSectionOverview />
+      <EtDownloadSectionEncrypting status={status} />
       {status.phase === 'error' ? (
         <Alert variant="destructive">
           <AlertCircleIcon aria-hidden="true" />
@@ -630,4 +503,16 @@ export default function EtDownloadSection({ onBack, setStep }: EtDownloadSection
       </div>
     </div>
   );
+}
+
+function postWorkerCommand(
+  worker: ServiceWorker,
+  command: SwCommand,
+  transfer?: Transferable[],
+): void {
+  if (transfer) {
+    worker.postMessage(command, transfer);
+    return;
+  }
+  worker.postMessage(command);
 }

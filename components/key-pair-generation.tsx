@@ -1,10 +1,12 @@
 'use client';
 
-import { DownloadIcon, InfoIcon, RefreshCwIcon, XIcon } from 'lucide-react';
 import { Dispatch, SetStateAction, useState } from 'react';
+import { DownloadIcon, InfoIcon, RefreshCwIcon, XIcon } from 'lucide-react';
+import { generateAsymmetricKeys } from '@/lib/crypto';
+import { useEncryptionStore } from '@/lib/store';
+import { startFileDownload } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import {
   InputGroup,
@@ -12,9 +14,6 @@ import {
   InputGroupInput,
   InputGroupTooltipButton,
 } from '@/components/ui/input-group';
-import { generateAsymmetricKeys } from '@/lib/crypto';
-import { useEncryptionStore } from '@/lib/store';
-import { startFileDownload } from '@/lib/utils';
 
 export function KeyPairGeneration({
   open,
