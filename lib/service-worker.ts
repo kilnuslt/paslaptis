@@ -2,7 +2,6 @@
 
 import { clean, randomBytes } from '@noble/ciphers/utils.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
-import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_DELAY_MS,
@@ -38,6 +37,8 @@ import {
   TAG_MESSAGE,
 } from './crypto-secretstream';
 import { after, isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
+
+import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
 
 const scope = globalThis as unknown as ServiceWorkerGlobalScope;
 

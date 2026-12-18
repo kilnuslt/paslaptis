@@ -40,23 +40,25 @@ export function KeyPairGeneration({
     <div aria-hidden={!open} hidden={!open}>
       <Card className="px-md py-sm">
         <CardContent className="gap-4 p-0">
-          <CardHeader className="flex items-start justify-between p-0">
-            <div className="flex items-center gap-xs">
-              <InfoIcon className="size-4" />
-              <CardTitle>Public/private key pair generation:</CardTitle>
-            </div>
-            <CardAction>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Close"
-                onClick={() => setOpen(false)}
-              >
-                <XIcon />
-              </Button>
-            </CardAction>
-          </CardHeader>
+          <div>
+            <CardHeader className="flex items-start justify-between p-0">
+              <div className="flex items-center gap-xs">
+                <InfoIcon className="size-4" />
+                <CardTitle>Public/private key pair generation:</CardTitle>
+              </div>
+              <CardAction>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Close"
+                  onClick={() => setOpen(false)}
+                >
+                  <XIcon />
+                </Button>
+              </CardAction>
+            </CardHeader>
+          </div>
           <FieldGroup className="gap-4">
             <Field>
               <FieldLabel htmlFor="generatedPublicKey">Public key</FieldLabel>
@@ -113,7 +115,8 @@ export function KeyPairGeneration({
                 ) : null}
               </InputGroup>
               <FieldDescription id="generatedPrivateKey-notice">
-                Never share your private key to anyone! Only public keys should be exchanged.
+                Never share your private key to anyone! Only public keys should be exchanged. If you
+                generate for a third-party recipient, share the keys through a secure channel.
               </FieldDescription>
             </Field>
           </FieldGroup>
@@ -129,10 +132,6 @@ export function KeyPairGeneration({
               {generatedPrivateKey ? 'Generate another pair' : 'Generate key pair'}
             </Button>
           </div>
-
-          {/*<p className="sr-only" role="status">
-                {isGenerating ? 'Generating key pair.' : publicKey ? 'Key pair ready.' : ''}
-              </p>*/}
         </CardContent>
       </Card>
     </div>

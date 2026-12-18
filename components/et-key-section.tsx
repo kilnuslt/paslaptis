@@ -1,13 +1,13 @@
 'use client';
 
+import { Dispatch, SetStateAction } from 'react';
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
 import { KeyRoundIcon, LockIcon } from 'lucide-react';
-import { Dispatch, SetStateAction } from 'react';
+import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
+import { cn } from '@/lib/utils';
 import EtKeySectionPassword from './et-key-section-password';
 import EtKeySectionPublic from './et-key-section-public';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
-import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
-import { cn } from '@/lib/utils';
 
 const ENCRYPTION_METHODS: ReadonlyArray<{
   value: EncryptionMethod;
@@ -62,7 +62,7 @@ export default function EtKeySection({
                   'flex cursor-pointer items-start gap-3 rounded-lg border border-input p-3 text-left transition-colors',
                   'hover:bg-muted/50',
                   'has-data-checked:border-primary has-data-checked:bg-primary/5',
-                  'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-3 has-[:focus-visible]:ring-ring/50',
+                  'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2  has-[:focus-visible]:ring-ring/50',
                 )}
               >
                 <Radio

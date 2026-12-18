@@ -1,9 +1,9 @@
 'use client';
 
+import * as React from 'react';
 import { CheckboxIndicator, Checkbox as CheckboxPrimitive } from '@ui-sdk/react/checkbox';
 import { cn } from 'cn';
 import { CheckIcon } from 'lucide-react';
-import * as React from 'react';
 
 function Checkbox({ className, ...props }: React.ComponentProps<typeof CheckboxPrimitive>) {
   return (

@@ -1,12 +1,12 @@
-import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { ChangeEvent, Dispatch, SetStateAction, useMemo, useRef, useState } from 'react';
+import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
+import { validateRemotePublicKey } from '@/lib/crypto';
+import { useEncryptionStore } from '@/lib/store';
 import { KeyPairGeneration } from './key-pair-generation';
 import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-import { validateRemotePublicKey } from '@/lib/crypto';
-import { useEncryptionStore } from '@/lib/store';
 
 export default function EtKeySectionPublic({
   setStep,
@@ -52,7 +52,22 @@ export default function EtKeySectionPublic({
   return (
     <div className="flex flex-col gap-4">
       <Field data-invalid={hasError || undefined}>
-        <FieldLabel htmlFor="public-key-input">Recipient&apos;s public key</FieldLabel>
+        <FieldLabel htmlFor="public-key-input" className="flex items-end justify-between">
+          <span>Recipient&apos;s public key</span>
+          <div className="flex items-end justify-between gap-3 text-xs text-muted-foreground">
+            <p className="ml-auto text-right">
+              Don't have keys?
+              <Button
+                type="button"
+                variant="link"
+                className="h-auto px-0.5 py-0 text-xs text-muted-foreground underline"
+                onClick={(cur) => setOpen(true)}
+              >
+                Generate
+              </Button>
+            </p>
+          </div>
+        </FieldLabel>
         <input
           ref={keyFileInputRef}
           id="public-key-input-file"
@@ -76,7 +91,7 @@ export default function EtKeySectionPublic({
               setPublicKey(value);
             }}
           />
-          <InputGroupAddon align="inline-end">
+          <InputGroupAddon align="inline-end" className="gap-0">
             {publicKey ? (
               <Tooltip>
                 <TooltipTrigger
@@ -104,39 +119,22 @@ export default function EtKeySectionPublic({
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
-        <div className="flex h-5 items-start justify-between">
-          {keyFileError ? (
-            <FieldError>{keyFileError}</FieldError>
-          ) : !hasPublicKey ? (
-            <FieldDescription className="h-5">
-              Only the holder of the matching private key will be able to decrypt these files.
-            </FieldDescription>
-          ) : isPublicKeyValid ? (
-            <FieldDescription className="flex h-5 items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Valid MLKEM1024-P384 public key
-            </FieldDescription>
-          ) : (
-            <FieldError className="flex items-center gap-1.5">
-              Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.
-            </FieldError>
-          )}
-          {!open ? (
-            <div className="flex items-end justify-between gap-3 text-xs text-muted-foreground">
-              <p className="ml-auto text-right">
-                Don't have keys?
-                <Button
-                  type="button"
-                  variant="link"
-                  className="h-auto px-0.5 py-0 text-xs text-muted-foreground underline"
-                  onClick={(cur) => setOpen(true)}
-                >
-                  Generate
-                </Button>
-              </p>
-            </div>
-          ) : null}
-        </div>
+        {keyFileError ? (
+          <FieldError>{keyFileError}</FieldError>
+        ) : !hasPublicKey ? (
+          <FieldDescription className="h-5">
+            Only the holder of the matching private key will be able to decrypt these files.
+          </FieldDescription>
+        ) : isPublicKeyValid ? (
+          <FieldDescription className="flex h-5 items-center gap-1.5 text-success">
+            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            Valid MLKEM1024-P384 public key
+          </FieldDescription>
+        ) : (
+          <FieldError className="flex items-center gap-1.5">
+            Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.
+          </FieldError>
+        )}
       </Field>
       <KeyPairGeneration open={open} setOpen={setOpen} />
       <div className="flex gap-xs">

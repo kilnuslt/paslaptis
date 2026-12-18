@@ -3,7 +3,7 @@ import { FileIcon, KeyRoundIcon, LockIcon } from 'lucide-react';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
 import { toEncryptedFilename } from '@/lib/utils';
 
-export default function EtDownloadSectionOverview() {
+export default function EtDownloadSectionReview() {
   const files = useFileStore((s) => s.files);
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
 

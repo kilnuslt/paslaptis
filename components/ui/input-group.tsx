@@ -1,15 +1,15 @@
 'use client';
 
+import * as React from 'react';
 import { Side } from '@ui-sdk/core';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 import { WandSparklesIcon } from 'lucide-react';
-import * as React from 'react';
+import { generatePassword } from '@/lib/zxcvbn';
 import { Tooltip, TooltipContent, TooltipTrigger } from './tooltip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { generatePassword } from '@/lib/zxcvbn';
 
 function InputGroup({ className, ...props }: React.ComponentProps<'div'>) {
   return (
@@ -151,6 +151,7 @@ function InputGroupTooltipButton({
   size = 'icon-xs',
   label,
   icon,
+  className,
   ...props
 }: {
   size?: 'icon-xs' | 'icon-sm';
@@ -165,10 +166,15 @@ function InputGroupTooltipButton({
       <TooltipTrigger
         aria-label={label}
         render={(triggerProps) => (
-          <InputGroupButton {...triggerProps} size={size} {...props}>
+          <InputGroupButton
+            {...triggerProps}
+            size={size}
+            className={cn('text-muted-foreground hover:text-foreground', className)}
+            {...props}
+          >
             {React.cloneElement(icon, {
               'aria-hidden': true,
-              className: 'size-3.5 text-muted-foreground',
+              className: cn('size-3.5', icon.props.className),
             })}
           </InputGroupButton>
         )}

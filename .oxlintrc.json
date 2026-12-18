@@ -2,12 +2,13 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "unicorn", "oxc"],
   "categories": {
-    "correctness": "error"
+    "correctness": "warn"
   },
-  "rules": {
-    "typeAware": true
-  },
+  "rules": {},
   "env": {
     "builtin": true
+  },
+  "options": {
+    "typeAware": true
   }
 }

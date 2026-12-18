@@ -1,5 +1,15 @@
 'use client';
 
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import {
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import {
   CheckIcon,
   DownloadIcon,
@@ -15,16 +25,8 @@ import {
   UploadIcon,
   XIcon,
 } from 'lucide-react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import {
-  Suspense,
-  useEffect,
-  useEffectEvent,
-  useReducer,
-  useRef,
-  type DragEvent,
-  type ReactNode,
-} from 'react';
+import { CHUNK_SIZE, SIGNATURES, STREAM_ABYTES } from '@/lib/constants';
+import { cn } from '@/lib/utils';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
@@ -35,8 +37,6 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { CHUNK_SIZE, SIGNATURES, STREAM_ABYTES } from '@/lib/constants';
-import { cn } from '@/lib/utils';
 
 import type { WorkerCommand } from '@/types/sw.types';
 

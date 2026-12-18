@@ -24,8 +24,8 @@ export default function EtDownloadSectionCompleted({
 
   return (
     <div className="flex flex-col gap-4">
-      <Alert>
-        <CheckCircle2Icon className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+      <Alert className="text-success">
+        <CheckCircle2Icon aria-hidden="true" />
         <AlertTitle>Encryption complete</AlertTitle>
         <AlertDescription>
           <p>

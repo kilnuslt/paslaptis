@@ -1,7 +1,7 @@
+import { describe, expect, spyOn, test } from 'bun:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
 import { sha384 } from '@noble/hashes/sha2.js';
-import { describe, expect, spyOn, test } from 'bun:test';
 import { SIGNATURES } from '@/lib/constants';
 import {
   ABYTES,

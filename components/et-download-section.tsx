@@ -6,7 +6,7 @@ import { useEncryptionFlow } from '@/lib/hooks/use-encryption-flow';
 import { useFileStore } from '@/lib/store';
 import EtDownloadSectionCompleted from './et-download-section-completed';
 import EtDownloadSectionEncrypting from './et-download-section-encrypting';
-import EtDownloadSectionOverview from './et-download-section-overview';
+import EtDownloadSectionReview from './et-download-section-review';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
@@ -87,7 +87,7 @@ export default function EtDownloadSection({
 
   return (
     <div className="flex flex-col gap-4">
-      <EtDownloadSectionOverview />
+      <EtDownloadSectionReview />
       <EtDownloadSectionEncrypting status={status} />
       {status.phase === 'error' ? (
         <Alert variant="destructive">

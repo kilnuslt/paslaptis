@@ -1,3 +1,4 @@
+import { Dispatch, SetStateAction, useEffect, useState } from 'react';
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from '@ui-sdk/react/meter';
 import {
   PasswordInput,
@@ -7,11 +8,6 @@ import {
 import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import { cn } from 'cn';
 import { EyeIcon, EyeOffIcon, WandSparklesIcon } from 'lucide-react';
-import { Dispatch, SetStateAction, useEffect, useState } from 'react';
-import { Button } from './ui/button';
-import { Field, FieldDescription, FieldLabel } from './ui/field';
-import { InputGroupTooltipButton } from './ui/input-group';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { useEncryptionStore } from '@/lib/store';
 import {
   generatePassword,
@@ -19,6 +15,10 @@ import {
   loadPasswordEvaluator,
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
+import { Button } from './ui/button';
+import { Field, FieldDescription, FieldLabel } from './ui/field';
+import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 const MIN_PASSWORD_LENGTH = 12;
 
@@ -66,7 +66,7 @@ export default function EtKeySectionPassword({
           required
           className={cn(
             'relative flex h-9 w-full min-w-0 items-center rounded-md border border-input shadow-xs transition-[color,box-shadow] outline-none dark:bg-input/30',
-            'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50',
+            'focus-within:border-ring',
           )}
         >
           <PasswordInputControl
@@ -76,7 +76,7 @@ export default function EtKeySectionPassword({
             spellCheck={false}
             className="h-full min-w-0 flex-1 bg-transparent px-2.5 py-1 text-base outline-none placeholder:text-muted-foreground md:text-sm"
           />
-          <div className="flex items-center gap-1 pr-1.5">
+          <InputGroupAddon align="inline-end" className="gap-0">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -97,7 +97,7 @@ export default function EtKeySectionPassword({
               </TooltipContent>
             </Tooltip>
             <InputGroupTooltipButton
-              icon={<WandSparklesIcon className="size-3.5 text-muted-foreground" />}
+              icon={<WandSparklesIcon />}
               label="Generate strong password"
               size="icon-xs"
               variant="ghost"
@@ -107,7 +107,7 @@ export default function EtKeySectionPassword({
                 setPasswordVisible(true);
               }}
             />
-          </div>
+          </InputGroupAddon>
         </PasswordInput>
         {password ? (
           <div className="flex h-7 flex-col gap-1.5">
@@ -128,11 +128,11 @@ export default function EtKeySectionPassword({
                       {`${entropy} bits · `}
                       <span
                         className={cn(
-                          ' text-mist-500 transition-colors',
-                          score === 1 && 'text-red-500',
-                          score === 2 && 'text-amber-600',
-                          score === 3 && 'text-emerald-500',
-                          score === 4 && 'text-emerald-600',
+                          'text-mist-500 transition-colors',
+                          score === 1 && 'text-red-500/80',
+                          score === 2 && 'text-amber-500/80',
+                          score === 3 && 'text-emerald-600',
+                          score === 4 && 'text-success',
                         )}
                       >
                         {STRENGTH_LABELS[score]}
@@ -147,10 +147,10 @@ export default function EtKeySectionPassword({
                 <MeterIndicator
                   className={cn(
                     'h-full rounded-full bg-mist-500 transition-[width,background-color] duration-200',
-                    score === 1 && 'bg-red-500',
-                    score === 2 && 'bg-amber-600',
-                    score === 3 && 'bg-emerald-500',
-                    score === 4 && 'bg-emerald-600',
+                    score === 1 && 'bg-red-500/80',
+                    score === 2 && 'bg-amber-500/80',
+                    score === 3 && 'bg-emerald-600',
+                    score === 4 && 'bg-emerald-500',
                   )}
                 />
               </MeterTrack>
@@ -163,7 +163,7 @@ export default function EtKeySectionPassword({
             </p>*/}
           </div>
         ) : (
-          <FieldDescription className="h-7">
+          <FieldDescription className="h-7 text-sm">
             Choose a strong password of at least {MIN_PASSWORD_LENGTH} characters, or generate one.
           </FieldDescription>
         )}

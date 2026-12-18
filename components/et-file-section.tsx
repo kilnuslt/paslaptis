@@ -26,16 +26,16 @@ export default function EtFileSection() {
         multiple
         controller={controller}
         aria-label="Attach files"
-        className="flex w-full items-start"
+        className="flex w-full flex-col items-start sm:flex-row"
         value={files}
         onValueChange={(value) => setFiles(value)}
       >
         <motion.div
-          className="min-w-0 shrink-0"
+          className="w-full min-w-0 shrink-0 sm:w-(--dropzone-width) sm:pe-(--dropzone-pe)"
           initial={false}
           animate={{
-            width: hasFiles ? '50%' : '100%',
-            paddingInlineEnd: hasFiles ? '0.75rem' : '0rem',
+            '--dropzone-width': hasFiles ? '50%' : '100%',
+            '--dropzone-pe': hasFiles ? '0.75rem' : '0rem',
           }}
           transition={TRANSFORM_TRANSITION}
         >
@@ -80,10 +80,25 @@ export default function EtFileSection() {
           {hasFiles && (
             <motion.div
               key="file-list"
-              className="min-w-0 flex-1 overflow-x-clip"
-              initial={{ opacity: 0, paddingInlineStart: '0rem' }}
-              animate={{ opacity: 1, paddingInlineStart: '0.75rem' }}
-              exit={{ opacity: 0, paddingInlineStart: '0rem' }}
+              className="mt-(--list-mt) h-(--list-height) w-full min-w-0 overflow-clip sm:mt-0 sm:h-auto sm:w-auto sm:flex-1 sm:overflow-y-visible sm:ps-(--list-ps)"
+              initial={{
+                opacity: 0,
+                '--list-ps': '0rem',
+                '--list-mt': '0rem',
+                '--list-height': '0rem',
+              }}
+              animate={{
+                opacity: 1,
+                '--list-ps': '0.75rem',
+                '--list-mt': '1.5rem',
+                '--list-height': '16rem',
+              }}
+              exit={{
+                opacity: 0,
+                '--list-ps': '0rem',
+                '--list-mt': '0rem',
+                '--list-height': '0rem',
+              }}
               transition={TRANSFORM_TRANSITION}
             >
               <FileInputList
@@ -107,7 +122,7 @@ export default function EtFileSection() {
                       <FileInputItemRemove
                         className={cn(
                           buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                          'text-muted-foreground hover:text-red-300',
+                          'text-muted-foreground hover:text-destructive',
                         )}
                       >
                         <TrashIcon aria-hidden="true" />

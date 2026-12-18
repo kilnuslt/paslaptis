@@ -7,10 +7,13 @@ import EncryptionTab from '@/components/encryption-tab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 export default function Home() {
-  const [isSwSupported, setIsSwSupported] = useState(false);
+  const [isSwSupported, setIsSwSupported] = useState(true);
 
   useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
+    if (!('serviceWorker' in navigator)) {
+      setIsSwSupported(false);
+      return;
+    }
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker

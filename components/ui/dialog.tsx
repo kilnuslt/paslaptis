@@ -1,9 +1,9 @@
 'use client';
 
+import * as React from 'react';
 import * as DialogPrimitive from '@ui-sdk/react/dialog';
 import { cn } from 'cn';
 import { XIcon } from 'lucide-react';
-import * as React from 'react';
 import { Button } from '@/components/ui/button';
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Dialog>) {
