@@ -3,7 +3,7 @@ import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { KeyPairGeneration } from './key-pair-generation';
-import MainNavigationButtons from './main-navigation-buttons';
+import SharedNavigationButtons from './shared-navigation-buttons';
 import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
@@ -132,7 +132,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
         </div>
       </Field>
       <KeyPairGeneration open={open} setOpen={setOpen} />
-      <MainNavigationButtons back={handleBack} disabled={!isPublicKeyValid} />
+      <SharedNavigationButtons back={handleBack} disabled={!isPublicKeyValid} />
     </div>
   );
 }

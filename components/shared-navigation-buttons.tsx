@@ -11,7 +11,7 @@ interface Props {
   nextLabel?: ReactNode;
 }
 
-export default function MainNavigationButtons({
+export default function SharedNavigationButtons({
   back,
   next,
   disabled,

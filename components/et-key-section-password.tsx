@@ -16,7 +16,7 @@ import {
   loadPasswordEvaluator,
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
-import MainNavigationButtons from './main-navigation-buttons';
+import SharedNavigationButtons from './shared-navigation-buttons';
 import { Field, FieldDescription, FieldLabel } from './ui/field';
 import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
@@ -156,7 +156,7 @@ export default function EtKeySectionPassword({ handleBack }: { handleBack: () =>
           )}
         </div>
       </Field>
-      <MainNavigationButtons back={handleBack} disabled={password.length < MIN_PASSWORD_LENGTH} />
+      <SharedNavigationButtons back={handleBack} disabled={password.length < MIN_PASSWORD_LENGTH} />
     </>
   );
 }

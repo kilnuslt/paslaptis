@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { validateSecretKey } from '@/lib/crypto';
 import { useDecryptionStore } from '@/lib/store';
-import MainNavigationButtons from './main-navigation-buttons';
+import SharedNavigationButtons from './shared-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
@@ -196,7 +196,7 @@ export default function DtKeySectionPrivate({
         </Alert>
       ) : null}
 
-      <MainNavigationButtons
+      <SharedNavigationButtons
         back={handleBack}
         disabled={!isSecretKeyValid || isTesting}
         backDisabled={isTesting}

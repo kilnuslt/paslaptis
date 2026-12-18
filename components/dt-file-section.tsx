@@ -12,7 +12,7 @@ import {
 import { cn } from 'cn';
 import {
   AlertCircleIcon,
-  FileIcon,
+  FileKey,
   FileSearchCorner,
   LoaderCircleIcon,
   PaperclipIcon,
@@ -141,7 +141,7 @@ export default function DtFileSection({ handleNext }: { handleNext: () => void }
                   <FileInputItem className="flex h-10 items-center gap-2.5 border-t px-3 py-2 outline-none first:border-t-0 focus-visible:bg-muted">
                     {({ file }) => (
                       <>
-                        <FileIcon
+                        <FileKey
                           className="size-4 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />

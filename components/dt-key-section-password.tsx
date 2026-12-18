@@ -10,7 +10,7 @@ import { cn } from 'cn';
 import { AlertCircleIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
-import MainNavigationButtons from './main-navigation-buttons';
+import SharedNavigationButtons from './shared-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroupAddon } from './ui/input-group';
@@ -116,7 +116,7 @@ export default function DtKeySectionPassword({
         </Alert>
       ) : null}
 
-      <MainNavigationButtons
+      <SharedNavigationButtons
         back={handleBack}
         disabled={password.length < MIN_PASSWORD_LENGTH || isTesting}
         backDisabled={isTesting}
