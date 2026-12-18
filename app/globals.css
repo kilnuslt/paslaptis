@@ -137,6 +137,10 @@
   html {
     @apply font-sans;
   }
+
+  a {
+      @apply text-[#aacbcf]
+  }
   .dark {
     scrollbar-color: oklch(0.325 0 0 / 50%) oklch(0.173 0 0);
   }

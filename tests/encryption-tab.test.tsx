@@ -1,0 +1,1031 @@
+import './dom-setup';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
+import { CHUNK_SIZE } from '@/lib/constants';
+import { generateAsymmetricKeys, validateRemotePublicKey, validateSecretKey } from '@/lib/crypto';
+import { useEncryptionFlow } from '@/lib/hooks/use-encryption-flow';
+import { useEncryptionStore, useFileStore } from '@/lib/store';
+import { loadPasswordEvaluator } from '@/lib/zxcvbn';
+import {
+  createFailingFile,
+  createFile,
+  createVirtualLargeFile,
+  FakeServiceWorker,
+  installMockServiceWorker,
+  mockBlobDownloads,
+  mockClipboard,
+  mockWindowOpen,
+  removeServiceWorkerSupport,
+  resetAllStores,
+  screen,
+  selectFilesInInput,
+  setInputValue,
+} from './helpers/tab-test-utils';
+import EncryptionTab from '@/components/encryption-tab';
+import EtDownloadSection from '@/components/et-download-section';
+
+import type { MockServiceWorkerHarness } from './helpers/tab-test-utils';
+
+const VALID_PASSWORD = 'correct-horse-battery-staple!';
+const { publicKey: VALID_PUBLIC_KEY, secretKey: VALID_SECRET_KEY } = generateAsymmetricKeys();
+
+let sw: MockServiceWorkerHarness;
+let openMock: ReturnType<typeof mockWindowOpen>;
+let clipboardMock: ReturnType<typeof mockClipboard>;
+
+beforeEach(() => {
+  resetAllStores();
+  sw = installMockServiceWorker();
+  openMock = mockWindowOpen();
+  clipboardMock = mockClipboard();
+});
+
+afterEach(() => {
+  cleanup();
+  resetAllStores();
+  sw.restore();
+  openMock.restore();
+  clipboardMock.restore();
+});
+
+function getDropzoneFileInput(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement | null;
+  if (!input) throw new Error('Expected dropzone file input');
+  return input;
+}
+
+function advanceToKeyStep(
+  container: HTMLElement,
+  files: File[] = [createFile('secret.txt', 'abc')],
+) {
+  const input = getDropzoneFileInput(container);
+  selectFilesInInput(input, files);
+  fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
+}
+
+function advanceToReviewStepWithPassword(
+  container: HTMLElement,
+  files: File[] = [createFile('secret.txt', 'abc')],
+  password = VALID_PASSWORD,
+) {
+  advanceToKeyStep(container, files);
+  const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+  setInputValue(passwordInput, password);
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+}
+
+function getPublicKeyInput(): HTMLInputElement {
+  return screen.getByPlaceholderText(
+    'Paste Base64 public key or load a .public file',
+  ) as HTMLInputElement;
+}
+
+function advanceToReviewStepWithPublicKey(
+  container: HTMLElement,
+  files: File[] = [createFile('secret.txt', 'abc')],
+  publicKey = VALID_PUBLIC_KEY,
+) {
+  advanceToKeyStep(container, files);
+  fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+  const keyInput = getPublicKeyInput();
+  setInputValue(keyInput, publicKey);
+  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+}
+
+describe('EncryptionTab — Step 0: File selection (EtFileSection)', () => {
+  test('renders initial empty state with disabled Start encryption button and no Reset button', () => {
+    render(<EncryptionTab />);
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose files' })).toBeTruthy();
+    expect(screen.getByText('Drop, browse, or paste a file')).toBeTruthy();
+    expect(screen.getByText('Files never leave your device')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Browse Files' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Files' })).toBeNull();
+
+    const startBtn = screen.getByRole('button', { name: 'Start encryption' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(true);
+  });
+
+  test('attaching single and multiple files updates store, displays list, and enables Start encryption', () => {
+    const { container } = render(<EncryptionTab />);
+    const input = getDropzoneFileInput(container);
+
+    const fileA = createFile('report.pdf', 'a'.repeat(2048));
+    const fileB = createFile('notes.txt', 'hello');
+    selectFilesInInput(input, [fileA, fileB]);
+
+    expect(useFileStore.getState().files.map((f) => f.name)).toEqual(['report.pdf', 'notes.txt']);
+    expect(screen.getByText('report.pdf')).toBeTruthy();
+    expect(screen.getByText('notes.txt')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy();
+
+    const startBtn = screen.getByRole('button', { name: 'Start encryption' }) as HTMLButtonElement;
+    expect(startBtn.disabled).toBe(false);
+  });
+
+  test('removing an individual file updates the list and disables Start encryption when last file is removed', async () => {
+    const { container } = render(<EncryptionTab />);
+    const input = getDropzoneFileInput(container);
+    selectFilesInInput(input, [createFile('first.txt', '111'), createFile('second.txt', '222')]);
+
+    const removeButtons = container.querySelectorAll('[data-slot="file-input-item-remove"]');
+    expect(removeButtons.length).toBe(2);
+
+    fireEvent.click(removeButtons[0]!);
+    expect(useFileStore.getState().files.map((f) => f.name)).toEqual(['second.txt']);
+    expect(screen.queryByText('first.txt')).toBeNull();
+    expect(screen.getByText('second.txt')).toBeTruthy();
+
+    const remainingRemove = container.querySelector('[data-slot="file-input-item-remove"]');
+    expect(remainingRemove).not.toBeNull();
+    fireEvent.click(remainingRemove!);
+
+    expect(useFileStore.getState().files).toEqual([]);
+    expect(
+      (screen.getByRole('button', { name: 'Start encryption' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+    await waitFor(() => {
+      expect(Boolean(screen.queryByRole('list', { name: 'Files' }))).toBe(false);
+    });
+  });
+
+  test('Reset button clears all selected files and disables Start encryption', async () => {
+    const { container } = render(<EncryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [
+      createFile('a.txt', '1'),
+      createFile('b.txt', '2'),
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+
+    expect(useFileStore.getState().files).toEqual([]);
+    expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Start encryption' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await waitFor(() => {
+      expect(Boolean(screen.queryByRole('list', { name: 'Files' }))).toBe(false);
+    });
+  });
+
+  test('Start encryption transitions to Step 1 (Choose encryption)', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
+  });
+});
+
+describe('EncryptionTab — Step 1: Method selection & Password mode (EtKeySectionPassword)', () => {
+  test('defaults to Password method, enforces 12-character minimum, and evaluates password strength', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+
+    const passwordRadio = screen.getByRole('radio', { name: /Password/i });
+    const publicKeyRadio = screen.getByRole('radio', { name: /Public key/i });
+    expect(passwordRadio.getAttribute('aria-checked')).toBe('true');
+    expect(publicKeyRadio.getAttribute('aria-checked')).toBe('false');
+
+    expect(
+      screen.getByText('Choose a strong password of at least 12 characters, or generate one.'),
+    ).toBeTruthy();
+    expect(screen.queryByRole('meter')).toBeNull();
+
+    const nextBtn = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(true);
+
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    expect(passwordInput.type).toBe('password');
+
+    setInputValue(passwordInput, 'aaaaaaaaaaa');
+    expect(useEncryptionStore.getState().password).toBe('aaaaaaaaaaa');
+    expect(nextBtn.disabled).toBe(true);
+    expect(screen.getByRole('meter')).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByText(/bits ·/)).toBeTruthy();
+    });
+    expect(screen.getByText('Very weak')).toBeTruthy();
+
+    setInputValue(passwordInput, 'aaaaaaaaaaaa');
+    expect(nextBtn.disabled).toBe(false);
+
+    setInputValue(passwordInput, 'X9#mK2$pQ7!vL4@nR8&wZ5*cB3%fJ6');
+    await waitFor(() => {
+      expect(screen.getByText('Very strong')).toBeTruthy();
+    });
+  });
+
+  test('toggles password visibility between masked and plain text', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
+
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    const toggleBtn = screen.getByRole('button', { name: 'Show password' });
+
+    expect(passwordInput.type).toBe('password');
+    fireEvent.click(toggleBtn);
+    expect(passwordInput.type).toBe('text');
+    fireEvent.click(toggleBtn);
+    expect(passwordInput.type).toBe('password');
+  });
+
+  test('Generate strong password populates 30-char password, reveals input, and enables Next', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    const generateBtn = screen.getByRole('button', { name: 'Generate strong password' });
+
+    fireEvent.click(generateBtn);
+    const firstPassword = useEncryptionStore.getState().password;
+    expect(firstPassword.length).toBe(30);
+    expect(passwordInput.value).toBe(firstPassword);
+    expect(passwordInput.type).toBe('text');
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/bits ·/)).toBeTruthy();
+    });
+
+    fireEvent.click(generateBtn);
+    const secondPassword = useEncryptionStore.getState().password;
+    expect(secondPassword.length).toBe(30);
+    expect(secondPassword).not.toBe(firstPassword);
+  });
+
+  test('switching between Password and Public key persists entered credentials in store', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+
+    setInputValue(screen.getByLabelText('Password') as HTMLInputElement, VALID_PASSWORD);
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('publicKey');
+    expect(getPublicKeyInput()).toBeTruthy();
+
+    setInputValue(getPublicKeyInput(), VALID_PUBLIC_KEY);
+
+    fireEvent.click(screen.getByRole('radio', { name: /Password/i }));
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('passwordKey');
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe(VALID_PASSWORD);
+
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    expect(getPublicKeyInput().value).toBe(VALID_PUBLIC_KEY);
+  });
+
+  test('supports keyboard arrow navigation on encryption method RadioGroup', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
+
+    const passwordRadio = screen.getByRole('radio', { name: /Password/i });
+    passwordRadio.focus();
+    fireEvent.keyDown(passwordRadio, { key: 'ArrowRight' });
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('publicKey');
+
+    const publicKeyRadio = screen.getByRole('radio', { name: /Public key/i });
+    fireEvent.keyDown(publicKeyRadio, { key: 'ArrowLeft' });
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('passwordKey');
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
+  });
+
+  test('Back button returns to Step 0 while preserving selected files', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container, [createFile('keep-me.bin', 'payload')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose files' })).toBeTruthy();
+    expect(screen.getByText('keep-me.bin')).toBeTruthy();
+    expect(useFileStore.getState().files).toHaveLength(1);
+  });
+});
+
+describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => {
+  test('validates public key format, trims whitespace, rejects invalid/secret keys, and supports Clear', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+    const keyInput = getPublicKeyInput();
+    const nextBtn = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+
+    expect(
+      screen.getByText(
+        'Only the holder of the matching private key will be able to decrypt these files.',
+      ),
+    ).toBeTruthy();
+    expect(nextBtn.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Clear public key' })).toBeNull();
+
+    // Invalid string
+    setInputValue(keyInput, 'not-a-valid-key');
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      screen.getByText(
+        'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.',
+      ),
+    ).toBeTruthy();
+    expect(nextBtn.disabled).toBe(true);
+
+    // Secret key pasted in place of public key must be rejected
+    setInputValue(keyInput, VALID_SECRET_KEY);
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(nextBtn.disabled).toBe(true);
+
+    // Valid public key padded with whitespace
+    setInputValue(keyInput, `  ${VALID_PUBLIC_KEY}\n`);
+    expect(keyInput.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
+
+    // Clear button resets key and disables Next
+    const clearBtn = screen.getByRole('button', { name: 'Clear public key' });
+    fireEvent.click(clearBtn);
+    expect(useEncryptionStore.getState().publicKey).toBe('');
+    expect(keyInput.value).toBe('');
+    expect(nextBtn.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Clear public key' })).toBeNull();
+  });
+
+  test('loads .public key file, enforces 5KB size cap, and handles unreadable key files', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+    const keyFileInput = container.querySelector('#public-key-input-file') as HTMLInputElement;
+    expect(keyFileInput).not.toBeNull();
+    const clickSpy = mock(() => {});
+    keyFileInput.click = clickSpy;
+    fireEvent.click(screen.getByRole('button', { name: 'Load public key from file' }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    // Oversized file (> 5000 bytes)
+    const tooLarge = createFile('huge.public', 'A'.repeat(5001));
+    selectFilesInInput(keyFileInput, [tooLarge]);
+    await waitFor(() => {
+      expect(screen.getByText('Key file is too large (max 5KB).')).toBeTruthy();
+    });
+    expect(useEncryptionStore.getState().publicKey).toBe('');
+
+    // Unreadable file
+    const failingFile = createFailingFile('broken.public', 128, new Error('IO error'));
+    selectFilesInInput(keyFileInput, [failingFile]);
+    await waitFor(() => {
+      expect(screen.getByText('Could not read the selected key file.')).toBeTruthy();
+    });
+
+    // Valid .public file (under 5KB) clears error and populates trimmed key
+    const validFile = createFile('recipient.public', `  ${VALID_PUBLIC_KEY}\r\n`);
+    selectFilesInInput(keyFileInput, [validFile]);
+    await waitFor(() => {
+      expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
+    });
+    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.queryByText('Could not read the selected key file.')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Exact 5000-byte file is accepted by size guard (shows invalid format instead of too large)
+    const exactBoundaryFile = createFile('boundary.public', 'X'.repeat(5000));
+    selectFilesInInput(keyFileInput, [exactBoundaryFile]);
+    await waitFor(() => {
+      expect(screen.queryByText('Key file is too large (max 5KB).')).toBeNull();
+      expect(
+        screen.getByText(
+          'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.',
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  test('KeyPairGeneration toggles open/close, generates valid keys, copies to clipboard, and downloads files', async () => {
+    const downloadsMock = mockBlobDownloads();
+    try {
+      const { container } = render(<EncryptionTab />);
+      advanceToKeyStep(container);
+      fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+      const cardHeading = screen.getByText('Public/private key pair generation');
+      const cardEl = cardHeading.closest('[aria-hidden]') as HTMLElement;
+      expect(cardEl.hidden).toBe(true);
+      expect(cardEl.getAttribute('aria-hidden')).toBe('true');
+
+      fireEvent.click(screen.getByText('Generate'));
+      expect(cardEl.hidden).toBe(false);
+      expect(cardEl.getAttribute('aria-hidden')).toBe('false');
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }));
+      });
+
+      const pubInput = container.querySelector('#generatedPublicKey') as HTMLInputElement;
+      const privInput = container.querySelector('#generatedPrivateKey') as HTMLInputElement;
+      expect(pubInput.value.length).toBeGreaterThan(0);
+      expect(privInput.value.length).toBeGreaterThan(0);
+      expect(validateRemotePublicKey(pubInput.value)).toBeDefined();
+      expect(validateSecretKey(privInput.value)).toBeDefined();
+      expect(useEncryptionStore.getState().publicKey).toBe(pubInput.value);
+      expect(screen.getByRole('button', { name: 'Generate another pair' })).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+
+      // Copy generated keys by clicking inputs
+      fireEvent.click(pubInput);
+      fireEvent.click(privInput);
+      expect(clipboardMock.written).toEqual([pubInput.value, privInput.value]);
+
+      // Download generated public & private key files
+      fireEvent.click(screen.getByRole('button', { name: 'Download public key' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download private key' }));
+      expect(downloadsMock.downloads).toHaveLength(2);
+      expect(downloadsMock.downloads[0]!.filename).toBe('key.public');
+      expect(await downloadsMock.downloads[0]!.blob.text()).toBe(pubInput.value);
+      expect(downloadsMock.downloads[1]!.filename).toBe('key.private');
+      expect(await downloadsMock.downloads[1]!.blob.text()).toBe(privInput.value);
+
+      // Generate another pair replaces both keys with distinct values
+      const prevPub = pubInput.value;
+      const prevPriv = privInput.value;
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Generate another pair' }));
+      });
+      expect(pubInput.value).not.toBe(prevPub);
+      expect(privInput.value).not.toBe(prevPriv);
+      expect(useEncryptionStore.getState().publicKey).toBe(pubInput.value);
+
+      // Close panel
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(cardEl.hidden).toBe(true);
+    } finally {
+      downloadsMock.restore();
+    }
+  });
+});
+
+describe('EncryptionTab — Step 2: Review & Encryption Flow (EtDownloadSection + useEncryptionFlow)', () => {
+  test('Review displays encrypted filenames, total size, and method label for single and multiple files', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [
+      createFile('document.pdf', 'x'.repeat(1024)),
+      createFile('README', 'y'.repeat(512)),
+      createFile('archive.tar.gz', 'z'.repeat(256)),
+    ]);
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+    expect(screen.getByText('3 files ready to encrypt')).toBeTruthy();
+    expect(
+      screen.getByText('Password-based encryption (Argon2id + XChaCha20-Poly1305)'),
+    ).toBeTruthy();
+
+    const list = screen.getByRole('list', { name: 'Files to encrypt' });
+    expect(list.textContent).toContain('document.pslpts');
+    expect(list.textContent).toContain('README.pslpts');
+    expect(list.textContent).toContain('archive.tar.pslpts');
+
+    cleanup();
+    resetAllStores();
+
+    const { container: c2 } = render(<EncryptionTab />);
+    advanceToReviewStepWithPublicKey(c2, [createFile('single.png', '1234')]);
+    expect(screen.getByText('File is ready')).toBeTruthy();
+    expect(
+      screen.getByText('Public key encryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)'),
+    ).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Files to encrypt' }).textContent).toContain(
+      'single.pslpts',
+    );
+  });
+
+  test('executes full single-chunk symmetric encryption flow, copies password, and resets on Encrypt more files', async () => {
+    const payload = new Uint8Array([10, 20, 30, 40, 50]);
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('secret.txt', payload)], VALID_PASSWORD);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    const prep = await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    expect(prep.command).toEqual({
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'secret.txt',
+    });
+
+    const encryptBtn = screen.getByRole('button', { name: 'Encrypting…' }) as HTMLButtonElement;
+    expect(encryptBtn.disabled).toBe(true);
+    expect(encryptBtn.getAttribute('aria-busy')).toBe('true');
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Encrypting secret.txt')).toBeTruthy();
+    expect(screen.getByText('Working…')).toBeTruthy();
+    expect(screen.getByText('Do not close this page until the download finishes.')).toBeTruthy();
+
+    // Double-click while encrypting does not start a second run
+    fireEvent.click(encryptBtn);
+    expect(sw.posted).toHaveLength(1);
+
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    const init = await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    expect(openMock.calls).toHaveLength(1);
+    expect(String(openMock.calls[0]!.url)).toMatch(/^\/file\?download=[0-9a-f-]{36}$/);
+    expect(openMock.calls[0]!.target).toBe('_self');
+
+    expect(init.command.password).toBe(VALID_PASSWORD);
+    expect(init.command.last).toBe(true);
+    expect(init.command.chunk).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(init.command.chunk as ArrayBuffer)).toEqual(payload);
+    expect(init.transfer).toEqual([init.command.chunk]);
+
+    // Unrelated SW replies are ignored during active run
+    sw.dispatchReply('DECRYPTION_FINISHED');
+    expect(screen.getByText('Encrypting secret.txt')).toBeTruthy();
+
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+    expect(screen.getByText('Your encrypted file has been downloaded.')).toBeTruthy();
+    expect(
+      screen.getByText('Share the password with the recipient through a separate secure channel.'),
+    ).toBeTruthy();
+
+    // Copy password button copies, shows transient feedback, and reverts after 1000ms
+    const copyBtn = screen.getByRole('button', { name: 'Copy password' });
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(clipboardMock.written).toEqual([VALID_PASSWORD]);
+      expect(screen.getByRole('button', { name: 'Password copied' })).toBeTruthy();
+    });
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: 'Copy password' })).toBeTruthy();
+      },
+      { timeout: 1600 },
+    );
+
+    // Encrypt more files resets both stores and returns to Step 0
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt more files' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose files' })).toBeTruthy();
+    expect(useFileStore.getState().files).toEqual([]);
+    expect(useEncryptionStore.getState().password).toBe('');
+    expect(useEncryptionStore.getState().publicKey).toBe('');
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('passwordKey');
+  });
+
+  test('executes full asymmetric encryption flow, trims public key, and renders public-key completion view', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPublicKey(
+      container,
+      [createFile('photo.jpg', 'binary-image')],
+      `  ${VALID_PUBLIC_KEY}  `,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    const init = await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION');
+    expect(init.command.remotePublicKey).toBe(VALID_PUBLIC_KEY);
+    expect(init.command.last).toBe(true);
+    expect(init.transfer).toEqual([init.command.chunk]);
+
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+    expect(screen.getByText('Your encrypted file has been downloaded.')).toBeTruthy();
+    expect(screen.getByText(/Only the matching private key can decrypt it\./)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy password' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt more files' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose files' })).toBeTruthy();
+    expect(useEncryptionStore.getState().encryptionMethod).toBe('passwordKey');
+    expect(useEncryptionStore.getState().publicKey).toBe('');
+  });
+
+  test('streams multi-chunk files (> 64 MiB) with accurate chunk sizes, last flags, and progress percentages', async () => {
+    const tailBytes = 4096;
+    const totalSize = CHUNK_SIZE * 2 + tailBytes;
+    const largeFile = createVirtualLargeFile('huge-video.mkv', totalSize);
+
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [largeFile]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    const init = await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    expect((init.command.chunk as ArrayBuffer).byteLength).toBe(CHUNK_SIZE);
+    expect(init.command.last).toBe(false);
+    expect(init.transfer).toEqual([init.command.chunk]);
+
+    // Chunk 2: offset = CHUNK_SIZE -> Math.round((1 / 2.00006) * 100) = 50%
+    sw.dispatchReply('ENCRYPTION_CONTINUE');
+    const proceed1 = await sw.waitForCommand('PROCEED_ENCRYPTION', 2);
+    expect((proceed1.command.chunk as ArrayBuffer).byteLength).toBe(CHUNK_SIZE);
+    expect(proceed1.command.last).toBe(false);
+    expect(proceed1.transfer).toEqual([proceed1.command.chunk]);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+
+    // Chunk 3 (final): offset = 2 * CHUNK_SIZE -> clamped to 99%
+    sw.dispatchReply('ENCRYPTION_CONTINUE');
+    const proceed2 = await sw.waitForCommand('PROCEED_ENCRYPTION', 3);
+    expect((proceed2.command.chunk as ArrayBuffer).byteLength).toBe(tailBytes);
+    expect(proceed2.command.last).toBe(true);
+    expect(proceed2.transfer).toEqual([proceed2.command.chunk]);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('99');
+
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+  });
+
+  test('encrypts 0-byte empty files with last: true and empty ArrayBuffer', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('empty.txt', '')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    const init = await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    expect((init.command.chunk as ArrayBuffer).byteLength).toBe(0);
+    expect(init.command.last).toBe(true);
+
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+  });
+
+  test('encrypts multiple files sequentially with 500ms inter-file delay and pluralized completion message', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPublicKey(container, [
+      createFile('one.txt', '111'),
+      createFile('two.txt', '222'),
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    const prep1 = await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION', 0);
+    expect(prep1.command.filename).toBe('one.txt');
+    expect(screen.getByRole('button', { name: 'Encrypting 1/2…' })).toBeTruthy();
+    expect(screen.getByText('Encrypting 1/2: one.txt')).toBeTruthy();
+
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION', 1);
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    // Immediately after file 1 finishes, progress shows 100% and file 2 is queued after 500ms
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    expect(sw.posted).toHaveLength(2);
+
+    const prep2 = await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION', 2, 2000);
+    expect(prep2.command.filename).toBe('two.txt');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Encrypting 2/2…' })).toBeTruthy();
+      expect(screen.getByText('Encrypting 2/2: two.txt')).toBeTruthy();
+    });
+
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION', 3);
+    expect(openMock.calls).toHaveLength(2);
+    expect(openMock.calls[0]!.url).not.toBe(openMock.calls[1]!.url);
+
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+    expect(screen.getByText('All 2 encrypted files have been downloaded.')).toBeTruthy();
+    expect(screen.getByText(/Only the matching private key can decrypt them\./)).toBeTruthy();
+  });
+
+  test('uses event.source worker when provided and falls back to getActiveServiceWorker when source is null', async () => {
+    const sourcePosts: unknown[] = [];
+    const customSource = new FakeServiceWorker((entry) => sourcePosts.push(entry.command));
+
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('src.txt', 'data')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION', {
+      source: customSource as unknown as ServiceWorker,
+    });
+    await waitFor(() => {
+      expect(sourcePosts).toHaveLength(1);
+    });
+    expect((sourcePosts[0] as { cmd: string }).cmd).toBe('INIT_SYMMETRIC_ENCRYPTION');
+
+    // Fallback when event.source is null
+    sw.dispatchReply('ENCRYPTION_CONTINUE', { omitSource: true });
+    const proceed = await sw.waitForCommand('PROCEED_ENCRYPTION');
+    expect(proceed.worker).toBe(sw.activeWorker);
+  });
+
+  test('waits for controllerchange when navigator.serviceWorker.controller is initially null', async () => {
+    sw.setController(null, false);
+
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('wait.txt', 'ok')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await waitFor(() => {
+      expect(sw.listenerCount('controllerchange')).toBe(1);
+    });
+    expect(sw.posted).toHaveLength(0);
+
+    sw.setController(sw.activeWorker, true);
+    const prep = await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    expect(prep.command.filename).toBe('wait.txt');
+  });
+
+  test('sends periodic PING keep-alive while encrypting and stops interval on completion', async () => {
+    const intervals: Array<{ cb: () => void; ms: number; cleared: boolean }> = [];
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+
+    globalThis.setInterval = ((cb: () => void, ms: number) => {
+      const record = { cb, ms, cleared: false };
+      intervals.push(record);
+      return intervals.length as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+
+    globalThis.clearInterval = ((id: ReturnType<typeof setInterval>) => {
+      const idx = (id as unknown as number) - 1;
+      if (intervals[idx]) intervals[idx]!.cleared = true;
+    }) as typeof clearInterval;
+
+    try {
+      const { container } = render(<EncryptionTab />);
+      advanceToReviewStepWithPassword(container, [createFile('ping.txt', 'hello')]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+      await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+
+      const pingTimer = intervals.find((item) => item.ms === 15_000);
+      expect(pingTimer).toBeDefined();
+      expect(pingTimer!.cleared).toBe(false);
+
+      pingTimer!.cb();
+      const ping = await sw.waitForCommand('PING');
+      expect(ping.command).toEqual({ cmd: 'PING' });
+
+      sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+      await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+      sw.dispatchReply('ENCRYPTION_FINISHED');
+
+      expect(pingTimer!.cleared).toBe(true);
+    } finally {
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+    }
+  });
+});
+
+describe('EncryptionTab — Error handling, retries, guards & unmount cleanup', () => {
+  test('handles INVALID_PASSWORD and INVALID_REMOTE_PUBLIC_KEY replies and allows retrying', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('a.txt', 'data')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('INVALID_PASSWORD');
+
+    expect(screen.getByText('Encryption failed')).toBeTruthy();
+    expect(screen.getByText('The encryption password is invalid.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Retry succeeds
+    fireEvent.click(screen.getByRole('button', { name: 'Retry encryption' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION', 1);
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    sw.dispatchReply('INVALID_REMOTE_PUBLIC_KEY');
+
+    expect(screen.getByText("The recipient's public key is invalid.")).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry encryption' })).toBeTruthy();
+  });
+
+  test('reports errors when Service Worker is unsupported, inactive, or fails to become ready', async () => {
+    // 1. Inactive worker
+    sw.setActive(null);
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('a.txt', 'data')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Service worker is not active. Reload the page and try again.'),
+      ).toBeTruthy();
+    });
+
+    // 2. Service worker ready rejects
+    cleanup();
+    sw.restore();
+    sw = installMockServiceWorker({ readyError: new Error('SW registration broken') });
+    resetAllStores();
+    const { container: c2 } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(c2, [createFile('b.txt', 'data')]);
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('SW registration broken')).toBeTruthy();
+    });
+
+    // 3. No serviceWorker API in navigator
+    cleanup();
+    sw.restore();
+    const restoreSwProp = removeServiceWorkerSupport();
+    try {
+      resetAllStores();
+      const { container: c3 } = render(<EncryptionTab />);
+      advanceToReviewStepWithPassword(c3, [createFile('c.txt', 'data')]);
+      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Service Workers are not supported in this browser.')).toBeTruthy();
+      });
+    } finally {
+      restoreSwProp();
+      sw = installMockServiceWorker();
+    }
+  });
+
+  test('reports timeout error when Service Worker controller never takes control', async () => {
+    sw.setController(null, false);
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [createFile('no-ctrl.txt', 'data')]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    await waitFor(
+      () => {
+        expect(
+          screen.getByText(
+            'Service worker is not controlling this tab yet. Do a normal reload and try again.',
+          ),
+        ).toBeTruthy();
+      },
+      { timeout: 3500 },
+    );
+  });
+
+  test('aborts with error when reading initial chunk or subsequent chunk fails', async () => {
+    const failingInitial = createFailingFile('broken.bin', 128, new Error('Initial read failed'));
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container, [failingInitial]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    await waitFor(() => {
+      expect(screen.getByText('Initial read failed')).toBeTruthy();
+    });
+
+    cleanup();
+    resetAllStores();
+    sw.clearPosted();
+
+    const failingSecondChunk = createVirtualLargeFile('partial.bin', CHUNK_SIZE + 1024, {
+      failAtOffset: CHUNK_SIZE,
+      failError: new Error('Second chunk read failed'),
+    });
+    const { container: c2 } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(c2, [failingSecondChunk]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    sw.dispatchReply('ENCRYPTION_CONTINUE');
+
+    await waitFor(() => {
+      expect(screen.getByText('Second chunk read failed')).toBeTruthy();
+    });
+  });
+
+  test('useEncryptionFlow validates missing files, missing password, and blank public key before posting', () => {
+    const { result } = renderHook(() => useEncryptionFlow());
+
+    act(() => {
+      result.current.startEncryption();
+    });
+    expect(result.current.status).toEqual({
+      phase: 'error',
+      message: 'No files selected for encryption.',
+      returnToKeys: false,
+    });
+
+    useFileStore.getState().setFiles([createFile('a.txt', '123')]);
+    act(() => {
+      result.current.startEncryption();
+    });
+    expect(result.current.status).toEqual({
+      phase: 'error',
+      message: 'Enter a password before encrypting.',
+      returnToKeys: true,
+    });
+
+    useEncryptionStore.getState().setEncryptionMethod('publicKey');
+    useEncryptionStore.getState().setPublicKey('   ');
+    act(() => {
+      result.current.startEncryption();
+    });
+    expect(result.current.status).toEqual({
+      phase: 'error',
+      message: "Enter the recipient's public key before encrypting.",
+      returnToKeys: true,
+    });
+    expect(sw.posted).toHaveLength(0);
+  });
+
+  test('unmounting EtDownloadSection removes message listener, cancels active run, and clears inter-file timer', async () => {
+    useFileStore
+      .getState()
+      .setFiles([createFile('first.txt', '111'), createFile('second.txt', '222')]);
+    useEncryptionStore.getState().setPassword(VALID_PASSWORD);
+
+    const { unmount } = render(<EtDownloadSection handleBack={() => {}} setStep={() => {}} />);
+    expect(sw.listenerCount('message')).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    // Unmount during 500ms inter-file delay
+    unmount();
+    expect(sw.listenerCount('message')).toBe(0);
+
+    // Wait longer than NEXT_FILE_DELAY_MS and verify file 2 is never prepared
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    expect(sw.posted).toHaveLength(2);
+  });
+
+  test.failing(
+    'BUG: Back button from Review returns to Step 1 on a single click (Next fires both onClick and form onSubmit, advancing step 1 -> 3)',
+    () => {
+      const { container } = render(<EncryptionTab />);
+      advanceToReviewStepWithPassword(container);
+      expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
+    },
+  );
+
+  test.failing(
+    'BUG: submitting Step 1 form with Enter when password is shorter than 12 chars should not advance to Review',
+    () => {
+      const { container } = render(<EncryptionTab />);
+      advanceToKeyStep(container);
+      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, 'short');
+
+      const form = container.querySelector('form')!;
+      fireEvent.submit(form);
+
+      expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
+    },
+  );
+
+  test.failing(
+    'BUG: EtDownloadSection ignores malformed Service Worker messages with null data without throwing',
+    async () => {
+      useFileStore.getState().setFiles([createFile('safe.txt', 'ok')]);
+      useEncryptionStore.getState().setPassword(VALID_PASSWORD);
+
+      render(<EtDownloadSection handleBack={() => {}} setStep={() => {}} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+      await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+
+      expect(() => {
+        sw.dispatchRawMessage(null);
+      }).not.toThrow();
+    },
+  );
+
+  test.failing(
+    'BUG: Generate button inside FieldLabel should have accessible name "Generate" rather than inheriting label text',
+    () => {
+      const { container } = render(<EncryptionTab />);
+      advanceToKeyStep(container);
+      fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+      expect(screen.getByRole('button', { name: 'Generate' })).toBeTruthy();
+    },
+  );
+});
