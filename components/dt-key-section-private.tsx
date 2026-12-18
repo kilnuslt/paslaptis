@@ -173,7 +173,8 @@ export default function DtKeySectionPrivate({
             </FieldDescription>
           ) : (
             <FieldError className="flex items-center gap-1.5">
-              Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.
+              <XIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file
             </FieldError>
           )}
         </div>

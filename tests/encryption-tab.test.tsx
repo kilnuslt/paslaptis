@@ -75,9 +75,7 @@ function advanceToReviewStepWithPassword(
 }
 
 function getPublicKeyInput(): HTMLInputElement {
-  return screen.getByPlaceholderText(
-    'Paste Base64 public key or load a .public file',
-  ) as HTMLInputElement;
+  return screen.getByLabelText("Recipient's public key") as HTMLInputElement;
 }
 
 function advanceToReviewStepWithPublicKey(
@@ -424,7 +422,7 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
       expect(cardEl.hidden).toBe(true);
       expect(cardEl.getAttribute('aria-hidden')).toBe('true');
 
-      fireEvent.click(screen.getByText('Generate'));
+      fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
       expect(cardEl.hidden).toBe(false);
       expect(cardEl.getAttribute('aria-hidden')).toBe('false');
 
@@ -976,56 +974,73 @@ describe('EncryptionTab — Error handling, retries, guards & unmount cleanup', 
     expect(sw.posted).toHaveLength(2);
   });
 
-  test.failing(
-    'BUG: Back button from Review returns to Step 1 on a single click (Next fires both onClick and form onSubmit, advancing step 1 -> 3)',
-    () => {
-      const { container } = render(<EncryptionTab />);
-      advanceToReviewStepWithPassword(container);
-      expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+  test('Back button from Review returns to Step 1 on a single click for both password and public key modes', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToReviewStepWithPassword(container);
+    expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-      expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
-    },
-  );
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
 
-  test.failing(
-    'BUG: submitting Step 1 form with Enter when password is shorter than 12 chars should not advance to Review',
-    () => {
-      const { container } = render(<EncryptionTab />);
-      advanceToKeyStep(container);
-      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, 'short');
+    cleanup();
+    resetAllStores();
 
-      const form = container.querySelector('form')!;
-      fireEvent.submit(form);
+    const { container: c2 } = render(<EncryptionTab />);
+    advanceToReviewStepWithPublicKey(c2);
+    expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
 
-      expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
-    },
-  );
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
+  });
 
-  test.failing(
-    'BUG: EtDownloadSection ignores malformed Service Worker messages with null data without throwing',
-    async () => {
-      useFileStore.getState().setFiles([createFile('safe.txt', 'ok')]);
-      useEncryptionStore.getState().setPassword(VALID_PASSWORD);
+  test('Step 1 form submit blocks invalid password or public key and advances when valid', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
 
-      render(<EtDownloadSection handleBack={() => {}} setStep={() => {}} />);
-      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
-      await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    const form = container.querySelector('form')!;
+    setInputValue(screen.getByLabelText('Password') as HTMLInputElement, 'short');
+    fireEvent.submit(form);
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
 
-      expect(() => {
-        sw.dispatchRawMessage(null);
-      }).not.toThrow();
-    },
-  );
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    setInputValue(getPublicKeyInput(), 'invalid-key');
+    fireEvent.submit(form);
+    expect(screen.getByRole('heading', { level: 2, name: 'Choose encryption' })).toBeTruthy();
 
-  test.failing(
-    'BUG: Generate button inside FieldLabel should have accessible name "Generate" rather than inheriting label text',
-    () => {
-      const { container } = render(<EncryptionTab />);
-      advanceToKeyStep(container);
-      fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    setInputValue(getPublicKeyInput(), VALID_PUBLIC_KEY);
+    fireEvent.submit(form);
+    expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+  });
 
-      expect(screen.getByRole('button', { name: 'Generate' })).toBeTruthy();
-    },
-  );
+  test('EtDownloadSection ignores malformed Service Worker messages without throwing', async () => {
+    useFileStore.getState().setFiles([createFile('safe.txt', 'ok')]);
+    useEncryptionStore.getState().setPassword(VALID_PASSWORD);
+
+    render(<EtDownloadSection handleBack={() => {}} setStep={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+
+    expect(() => {
+      sw.dispatchRawMessage(null);
+      sw.dispatchRawMessage(undefined);
+      sw.dispatchRawMessage({});
+      sw.dispatchRawMessage({ reply: 123 });
+    }).not.toThrow();
+    expect(screen.getByText('Encrypting safe.txt')).toBeTruthy();
+  });
+
+  test('Generate button has accessible name "Generate" and public key input is uniquely labeled', () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+
+    expect(screen.getByRole('button', { name: 'Generate' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: "Recipient's public key" })).toBeTruthy();
+  });
 });

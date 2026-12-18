@@ -38,12 +38,17 @@ export default function EtDownloadSection({
     const run = runRef.current;
     if (!run || run.cancelled) return;
 
+    const data: unknown = event.data;
+    if (typeof data !== 'object' || data === null || !('reply' in data)) return;
+    if (typeof data.reply !== 'string') return;
+    const reply = data.reply as SwReply;
+
     const source =
       typeof ServiceWorker !== 'undefined' && event.source instanceof ServiceWorker
         ? event.source
         : null;
 
-    switch (event.data.reply as SwReply) {
+    switch (reply) {
       case 'FILE_PREPARED_ENCRYPTION':
         void sendInitialChunk(run, source);
         break;

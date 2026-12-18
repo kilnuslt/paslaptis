@@ -8,6 +8,7 @@ import {
 } from '@ui-sdk/react/password-input';
 import { cn } from 'cn';
 import { AlertCircleIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from 'lucide-react';
+import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
 import MainNavigationButtons from './main-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
@@ -117,7 +118,7 @@ export default function DtKeySectionPassword({
 
       <MainNavigationButtons
         back={handleBack}
-        disabled={!password || isTesting}
+        disabled={password.length < MIN_PASSWORD_LENGTH || isTesting}
         backDisabled={isTesting}
         busy={isTesting}
         nextLabel={

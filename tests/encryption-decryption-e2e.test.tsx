@@ -354,7 +354,7 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
     fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
     fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
 
-    fireEvent.click(screen.getByText('Generate'));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }));
     });
@@ -463,9 +463,7 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
     fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
     fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
     setInputValue(
-      screen.getByPlaceholderText(
-        'Paste Base64 public key or load a .public file',
-      ) as HTMLInputElement,
+      screen.getByLabelText("Recipient's public key") as HTMLInputElement,
       keys.publicKey,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));

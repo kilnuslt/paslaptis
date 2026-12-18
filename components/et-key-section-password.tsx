@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Meter, MeterIndicator, MeterLabel, MeterTrack, MeterValue } from '@ui-sdk/react/meter';
 import {
   PasswordInput,
@@ -8,6 +8,7 @@ import {
 import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import { cn } from 'cn';
 import { EyeIcon, EyeOffIcon, WandSparklesIcon } from 'lucide-react';
+import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
 import { useEncryptionStore } from '@/lib/store';
 import {
   generatePassword,
@@ -16,20 +17,11 @@ import {
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
 import MainNavigationButtons from './main-navigation-buttons';
-import { Button } from './ui/button';
 import { Field, FieldDescription, FieldLabel } from './ui/field';
 import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-const MIN_PASSWORD_LENGTH = 12;
-
-export default function EtKeySectionPassword({
-  handleNext,
-  handleBack,
-}: {
-  handleNext: () => void;
-  handleBack: () => void;
-}) {
+export default function EtKeySectionPassword({ handleBack }: { handleBack: () => void }) {
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
 
   const password = useEncryptionStore((s) => s.password);
@@ -164,7 +156,7 @@ export default function EtKeySectionPassword({
           )}
         </div>
       </Field>
-      <MainNavigationButtons back={handleBack} next={handleNext} disabled={password.length < 12} />
+      <MainNavigationButtons back={handleBack} disabled={password.length < MIN_PASSWORD_LENGTH} />
     </>
   );
 }

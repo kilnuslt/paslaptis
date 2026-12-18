@@ -1,8 +1,9 @@
 'use client';
 
-import { Dispatch, SetStateAction } from 'react';
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
 import { KeyRoundIcon, LockIcon } from 'lucide-react';
+import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
+import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import EtKeySectionPassword from './et-key-section-password';
@@ -40,6 +41,12 @@ export default function EtKeySection({
     <form
       onSubmit={(e) => {
         e.preventDefault();
+        const { encryptionMethod: method, password, publicKey } = useEncryptionStore.getState();
+        if (method === 'passwordKey') {
+          if (password.length < MIN_PASSWORD_LENGTH) return;
+        } else if (!publicKey.length || !validateRemotePublicKey(publicKey)) {
+          return;
+        }
         handleNext();
       }}
       noValidate
@@ -89,12 +96,8 @@ export default function EtKeySection({
             ))}
           </RadioGroup>
         </Field>
-        {encryptionMethod === 'passwordKey' && (
-          <EtKeySectionPassword handleNext={handleNext} handleBack={handleBack} />
-        )}
-        {encryptionMethod === 'publicKey' && (
-          <EtKeySectionPublic handleNext={handleNext} handleBack={handleBack} />
-        )}
+        {encryptionMethod === 'passwordKey' && <EtKeySectionPassword handleBack={handleBack} />}
+        {encryptionMethod === 'publicKey' && <EtKeySectionPublic handleBack={handleBack} />}
       </FieldGroup>
     </form>
   );
