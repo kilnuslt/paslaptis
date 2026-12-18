@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { extractKeyBase64 } from '@/lib/utils';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_SIZE,
@@ -381,13 +382,14 @@ export function useTestDecryptionFlow(onSuccess: () => void) {
     }
 
     const trimmedSecretKey = secretKey.trim();
+    const resolvedSecretKey = extractKeyBase64(trimmedSecretKey, 'private') ?? trimmedSecretKey;
     if (fileKind === 'asymmetric') {
       const parsed = validateSecretKey(trimmedSecretKey);
       if (!parsed) {
         setStatus({
           phase: 'error',
           message:
-            'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.',
+            'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.',
           kind: 'credential',
         });
         return;
@@ -401,7 +403,7 @@ export function useTestDecryptionFlow(onSuccess: () => void) {
       files: [...currentFiles],
       fileKind,
       password,
-      secretKey: trimmedSecretKey,
+      secretKey: resolvedSecretKey,
       fileIndex: 0,
       cancelled: false,
     };
@@ -684,6 +686,7 @@ export function useDecryptionDownloadFlow() {
     }
 
     const trimmedSecretKey = secretKey.trim();
+    const resolvedSecretKey = extractKeyBase64(trimmedSecretKey, 'private') ?? trimmedSecretKey;
     if (fileKind === 'symmetric' && !password) {
       setStatus({
         phase: 'error',
@@ -708,7 +711,7 @@ export function useDecryptionDownloadFlow() {
       files: [...currentFiles],
       fileKind,
       password,
-      secretKey: trimmedSecretKey,
+      secretKey: resolvedSecretKey,
       fileIndex: 0,
       offset: 0,
       cancelled: false,

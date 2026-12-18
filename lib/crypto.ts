@@ -2,6 +2,7 @@ import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha384 } from '@noble/hashes/sha2.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { extractKeyBase64 } from '@/lib/utils';
 
 export function generateAsymmetricKeys() {
   const keys = ml_kem1024_p384.keygen();
@@ -39,18 +40,24 @@ export function validatePassword(password: unknown): password is string {
   return typeof password === 'string' && password.length > 0;
 }
 
-export function validateRemotePublicKey(publicKeyB64: string) {
+export function validateRemotePublicKey(publicKeyInput: string) {
+  const publicKeyB64 = extractKeyBase64(publicKeyInput, 'public');
+  if (!publicKeyB64) return undefined;
+
   try {
-    const publicKey = Uint8Array.fromBase64(publicKeyB64.trim());
+    const publicKey = Uint8Array.fromBase64(publicKeyB64);
     return publicKey.length === ml_kem1024_p384.lengths.publicKey ? publicKey : undefined;
   } catch {
     return undefined;
   }
 }
 
-export function validateSecretKey(secretKeyB64: string) {
+export function validateSecretKey(secretKeyInput: string) {
+  const secretKeyB64 = extractKeyBase64(secretKeyInput, 'private');
+  if (!secretKeyB64) return undefined;
+
   try {
-    const secretKey = Uint8Array.fromBase64(secretKeyB64.trim());
+    const secretKey = Uint8Array.fromBase64(secretKeyB64);
     if (secretKey.length !== ml_kem1024_p384.lengths.secretKey) {
       secretKey.fill(0);
       return undefined;

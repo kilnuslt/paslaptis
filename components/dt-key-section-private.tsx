@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { validateSecretKey } from '@/lib/crypto';
 import { useDecryptionStore } from '@/lib/store';
+import { parsePemKey } from '@/lib/utils';
 import SharedNavigationButtons from './shared-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
@@ -68,9 +69,10 @@ export default function DtKeySectionPrivate({
 
     try {
       const content = (await file.text()).trim();
+      const parsed = parsePemKey(content, 'private');
       setKeyFileError(null);
       onClearError();
-      setSecretKey(content);
+      setSecretKey(parsed ? parsed.key : content);
     } catch {
       setKeyFileError('Could not read the selected key file.');
     }
@@ -84,7 +86,7 @@ export default function DtKeySectionPrivate({
           ref={keyFileInputRef}
           id="dec-private-key-input-file"
           type="file"
-          accept=".private,.txt,text/plain"
+          accept=".key,.pem,.private,.txt,application/x-pem-file,text/plain"
           className="sr-only"
           disabled={isTesting}
           onChange={(event) => void handlePrivateKeyFileChange(event)}
@@ -94,16 +96,17 @@ export default function DtKeySectionPrivate({
             id="dec-private-key-input"
             required
             type={secretKeyVisible ? 'text' : 'password'}
-            placeholder="Paste Base64 private key or load a .private file"
+            placeholder="Paste private key or load a .pem file"
             value={secretKey}
             disabled={isTesting}
             aria-invalid={hasError}
             autoComplete="off"
             spellCheck={false}
             onValueChange={(value) => {
+              const parsed = parsePemKey(value, 'private');
               setKeyFileError(null);
               onClearError();
-              setSecretKey(value);
+              setSecretKey(parsed ? parsed.key : value);
             }}
           />
           <InputGroupAddon align="inline-end" className="gap-0">
@@ -150,7 +153,7 @@ export default function DtKeySectionPrivate({
               >
                 <PaperclipIcon aria-hidden="true" />
               </TooltipTrigger>
-              <TooltipContent side="top">Load .private file</TooltipContent>
+              <TooltipContent side="top">Load .pem file</TooltipContent>
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
@@ -174,7 +177,7 @@ export default function DtKeySectionPrivate({
           ) : (
             <FieldError className="flex items-center gap-1.5">
               <XIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file
+              Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.
             </FieldError>
           )}
         </div>

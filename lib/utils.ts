@@ -142,3 +142,102 @@ export function startFileDownload(data: any, filename: string, mime?: string) {
 export async function waitUntilWorkerReady() {
   await navigator.serviceWorker.ready;
 }
+
+// PEM (RFC 7468) utisl
+
+export const PEM_MIME_TYPE = 'application/x-pem-file';
+export const PEM_LINE_LENGTH = 64;
+
+export const PEM_LABELS = {
+  public: 'PUBLIC KEY',
+  private: 'PRIVATE KEY',
+} as const;
+
+export type PemKeyType = keyof typeof PEM_LABELS;
+export type PemLabel = (typeof PEM_LABELS)[PemKeyType];
+
+export interface ParsedPemKey {
+  type: PemKeyType;
+  label: PemLabel;
+  key: string;
+}
+
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const PEM_BOUNDARY_HINT = /-----(?:BEGIN|END)\s/;
+const PEM_BLOCK_PATTERN =
+  /^\uFEFF?\s*-----BEGIN (PUBLIC KEY|PRIVATE KEY)-----([\s\S]*?)-----END (PUBLIC KEY|PRIVATE KEY)-----\s*$/;
+
+const LABEL_TO_TYPE: Record<PemLabel, PemKeyType> = {
+  'PUBLIC KEY': 'public',
+  'PRIVATE KEY': 'private',
+};
+
+function normalizeBase64(raw: string): string | undefined {
+  const cleaned = raw.replace(/\s+/g, '');
+  if (!cleaned || cleaned.length % 4 !== 0 || !BASE64_PATTERN.test(cleaned)) {
+    return undefined;
+  }
+
+  let decoded: Uint8Array | undefined;
+  try {
+    decoded = Uint8Array.fromBase64(cleaned, { lastChunkHandling: 'strict' });
+    return decoded.length > 0 ? cleaned : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    decoded?.fill(0);
+  }
+}
+
+export function formatKeyToPem(keyBase64: string, type: PemKeyType): string {
+  const normalized = normalizeBase64(keyBase64);
+  if (!normalized) {
+    throw new RangeError('Key must be a valid non-empty Base64 string');
+  }
+
+  const lines: string[] = [];
+  for (let offset = 0; offset < normalized.length; offset += PEM_LINE_LENGTH) {
+    lines.push(normalized.slice(offset, offset + PEM_LINE_LENGTH));
+  }
+
+  const label = PEM_LABELS[type];
+  return `-----BEGIN ${label}-----\n${lines.join('\n')}\n-----END ${label}-----\n`;
+}
+
+export function parsePemKey(pem: string, expectedType?: PemKeyType): ParsedPemKey | undefined {
+  if (typeof pem !== 'string') return undefined;
+
+  const match = PEM_BLOCK_PATTERN.exec(pem);
+  if (!match) return undefined;
+
+  const beginLabel = match[1] as PemLabel;
+  const body = match[2];
+  const endLabel = match[3] as PemLabel;
+
+  if (beginLabel !== endLabel) return undefined;
+
+  const type = LABEL_TO_TYPE[beginLabel];
+  if (expectedType && type !== expectedType) return undefined;
+
+  const key = normalizeBase64(body);
+  if (!key) return undefined;
+
+  return {
+    type,
+    label: beginLabel,
+    key,
+  };
+}
+
+export function extractKeyBase64(input: string, expectedType: PemKeyType): string | undefined {
+  if (typeof input !== 'string') return undefined;
+
+  const trimmed = input.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) return undefined;
+
+  if (PEM_BOUNDARY_HINT.test(trimmed)) {
+    return parsePemKey(trimmed, expectedType)?.key;
+  }
+
+  return trimmed;
+}

@@ -15,6 +15,7 @@ import {
   useTestDecryptionFlow,
 } from '@/lib/hooks/use-decryption-flow';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
+import { formatKeyToPem } from '@/lib/utils';
 import {
   buildSyntheticEncryptedFile,
   createFailingFile,
@@ -586,15 +587,26 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
     expect(screen.queryByRole('button', { name: 'Show private key' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Clear private key' })).toBeNull();
 
-    // Public key pasted into private key field is rejected
+    // Public key (raw or PEM) pasted into private key field is rejected
     setInputValue(keyInput, VALID_PUBLIC_KEY);
     expect(keyInput.getAttribute('aria-invalid')).toBe('true');
     expect(
       screen.getByText(
-        'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.',
+        'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.',
       ),
     ).toBeTruthy();
     expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(keyInput, formatKeyToPem(VALID_PUBLIC_KEY, 'public'));
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(nextBtn.disabled).toBe(true);
+
+    // Pasting single-line newline-stripped PEM private key normalizes to raw Base64
+    setInputValue(keyInput, formatKeyToPem(VALID_SECRET_KEY, 'private').replace(/\r?\n/g, ''));
+    expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
+    expect(keyInput.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
 
     // Visibility toggle appears when non-empty
     const showBtn = screen.getByRole('button', { name: 'Show private key' });
@@ -631,7 +643,30 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
       expect(screen.getByText('Could not read the selected key file.')).toBeTruthy();
     });
 
-    // Valid .private file with surrounding whitespace
+    // Valid RFC 7468 .pem private key file extracts raw Base64
+    selectFilesInInput(keyFileInput, [
+      createFile('key.private.pem', formatKeyToPem(VALID_SECRET_KEY, 'private')),
+    ]);
+    await waitFor(() => {
+      expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
+    });
+    expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+    expect(keyInput.getAttribute('aria-invalid')).toBe('false');
+    expect(nextBtn.disabled).toBe(false);
+
+    // Public key .pem file is rejected in private key input
+    selectFilesInInput(keyFileInput, [
+      createFile('key.public.pem', formatKeyToPem(VALID_PUBLIC_KEY, 'public')),
+    ]);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.',
+        ),
+      ).toBeTruthy();
+    });
+
+    // Legacy raw Base64 .private file with surrounding whitespace
     selectFilesInInput(keyFileInput, [createFile('my.private', `\n  ${VALID_SECRET_KEY}  \n`)]);
     await waitFor(() => {
       expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
@@ -728,8 +763,7 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
     });
     expect(result.current.status).toEqual({
       phase: 'error',
-      message:
-        'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.',
+      message: 'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.',
       kind: 'credential',
     });
     expect(sw.posted).toHaveLength(0);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { extractKeyBase64 } from '@/lib/utils';
 import { CHUNK_SIZE } from '../constants';
 import { EncryptionMethod, useEncryptionStore, useFileStore } from '../store';
 import { getActiveServiceWorker, postWorkerCommand } from '../sw-client';
@@ -212,6 +213,7 @@ export function useEncryptionFlow() {
     }
 
     const trimmedPublicKey = publicKey.trim();
+    const resolvedPublicKey = extractKeyBase64(trimmedPublicKey, 'public') ?? trimmedPublicKey;
     if (method === 'passwordKey' && !password) {
       setStatus({
         phase: 'error',
@@ -236,7 +238,7 @@ export function useEncryptionFlow() {
       files: [...currentFiles],
       method,
       password,
-      publicKey: trimmedPublicKey,
+      publicKey: resolvedPublicKey,
       fileIndex: 0,
       offset: 0,
       cancelled: false,

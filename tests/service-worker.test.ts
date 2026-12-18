@@ -32,6 +32,7 @@ import {
   ssInitPull,
   ssPull,
 } from '@/lib/crypto-secretstream';
+import { formatKeyToPem } from '@/lib/utils';
 
 import type { SwCommand, SwReply } from '@/types/sw.types';
 
@@ -1224,6 +1225,54 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
     expect(decMulti.response.headers.get('Content-Disposition')).toBe(
       'attachment; filename="asym-multi.bin"',
     );
+  });
+
+  test('roundtrips asymmetric encryption and decryption with RFC 7468 PEM keys and rejects mislabeled PEMs', async () => {
+    const client = createMockClient();
+    const publicPem = formatKeyToPem(recipientKeys.publicKey, 'public');
+    const privatePem = formatKeyToPem(recipientKeys.secretKey, 'private');
+
+    const enc = await encryptAsymmetricFlow(client, publicPem, [SINGLE_PLAIN], 'pem-roundtrip.txt');
+    expect(enc.replies).toEqual(['FILE_PREPARED_ENCRYPTION', 'ENCRYPTION_FINISHED']);
+
+    const testPass = await sendCommand(client, {
+      cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+      secretKey: privatePem,
+      fileHeader: enc.header,
+      chunk: enc.cipherChunks[0],
+      last: true,
+    });
+    expect(testPass.reply).toBe('DECRYPTION_TEST_PASSED');
+
+    const dec = await decryptAsymmetricFlow(
+      client,
+      privatePem,
+      enc.header,
+      enc.cipherChunks,
+      'pem-roundtrip.pslpts',
+    );
+    expect(dec.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
+    expect(dec.stream.ok).toBe(true);
+    expect(dec.stream.data).toEqual(SINGLE_PLAIN);
+
+    // Mislabeled PEM (PRIVATE KEY label around public key material) rejected for encryption
+    const mislabeledPub = await sendCommand(client, {
+      cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+      remotePublicKey: formatKeyToPem(recipientKeys.publicKey, 'private'),
+      chunk: SINGLE_PLAIN,
+      last: true,
+    });
+    expect(mislabeledPub.reply).toBe('INVALID_REMOTE_PUBLIC_KEY');
+
+    // Mislabeled PEM (PUBLIC KEY label around private key material) rejected for decryption
+    const mislabeledSec = await sendCommand(client, {
+      cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+      secretKey: formatKeyToPem(recipientKeys.secretKey, 'public'),
+      fileHeader: enc.header,
+      chunk: enc.cipherChunks[0],
+      last: true,
+    });
+    expect(mislabeledSec.reply).toBe('INVALID_SECRET_KEY');
   });
 
   test('rejects invalid remote public keys, key confusion, off-by-one lengths, and invalid/wrong secret keys', async () => {

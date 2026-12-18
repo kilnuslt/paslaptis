@@ -3,9 +3,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:te
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { generateAsymmetricKeys } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
+import { formatKeyToPem, PEM_MIME_TYPE } from '@/lib/utils';
 import {
   createFile,
   FakeServiceWorker,
+  mockBlobDownloads,
   resetAllStores,
   screen,
   selectFilesInInput,
@@ -343,100 +345,112 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
     expect(decryptedArtifacts[1]!.bytes).toEqual(emptyPayload);
   }, 30_000);
 
-  test('encrypts with generated ML-KEM-1024+P-384 keypair and decrypts renamed .pslpts file with .private key upload', async () => {
+  test('encrypts with generated ML-KEM-1024+P-384 keypair and decrypts renamed .pslpts file with downloaded RFC 7468 .pem key upload', async () => {
     const payload = new TextEncoder().encode('Post-quantum hybrid KEM end-to-end payload!');
+    const downloadsMock = mockBlobDownloads();
 
-    // 1. Encrypt via EncryptionTab using KeyPairGeneration
-    const { container: encContainer } = render(<EncryptionTab />);
-    selectFilesInInput(encContainer.querySelector('input[type="file"]') as HTMLInputElement, [
-      createFile('archive.tar.gz', payload),
-    ]);
-    fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
-    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    try {
+      // 1. Encrypt via EncryptionTab using KeyPairGeneration
+      const { container: encContainer } = render(<EncryptionTab />);
+      selectFilesInInput(encContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+        createFile('archive.tar.gz', payload),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
+      fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }));
-    });
-    const generatedPrivateKey = (
-      encContainer.querySelector('#generatedPrivateKey') as HTMLInputElement
-    ).value;
-    expect(generatedPrivateKey.length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Generate key pair' }));
+      });
+      const generatedPrivateKey = (
+        encContainer.querySelector('#generatedPrivateKey') as HTMLInputElement
+      ).value;
+      expect(generatedPrivateKey.length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download private key' }));
+      expect(downloadsMock.downloads).toHaveLength(1);
+      expect(downloadsMock.downloads[0]!.filename).toBe('key.private.pem');
+      expect(downloadsMock.downloads[0]!.blob.type).toBe(PEM_MIME_TYPE);
+      const downloadedPrivatePem = await downloadsMock.downloads[0]!.blob.text();
+      expect(downloadedPrivatePem).toBe(formatKeyToPem(generatedPrivateKey, 'private'));
 
-    await waitFor(
-      () => {
-        expect(screen.getByText('Encryption complete')).toBeTruthy();
-      },
-      { timeout: 10_000 },
-    );
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
 
-    const [encrypted] = await bridge.collectDownloads();
-    expect(encrypted!.filename).toBe('archive.tar.pslpts');
+      await waitFor(
+        () => {
+          expect(screen.getByText('Encryption complete')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
 
-    cleanup();
-    resetAllStores();
+      const [encrypted] = await bridge.collectDownloads();
+      expect(encrypted!.filename).toBe('archive.tar.pslpts');
 
-    // 2. Rename encrypted file and decrypt via DecryptionTab
-    const { container: decContainer } = render(<DecryptionTab />);
-    selectFilesInInput(decContainer.querySelector('input[type="file"]') as HTMLInputElement, [
-      createFile('renamed.pslpts', encrypted!.bytes),
-    ]);
-    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+      cleanup();
+      resetAllStores();
 
-    await waitFor(
-      () => {
-        expect(screen.getByRole('heading', { level: 2, name: 'Enter private key' })).toBeTruthy();
-      },
-      { timeout: 10_000 },
-    );
+      // 2. Rename encrypted file and decrypt via DecryptionTab using the downloaded .pem private key
+      const { container: decContainer } = render(<DecryptionTab />);
+      selectFilesInInput(decContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+        createFile('renamed.pslpts', encrypted!.bytes),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
 
-    // Wrong valid private key is rejected
-    const wrongKeys = generateAsymmetricKeys();
-    const keyInput = screen.getByLabelText('Your private key') as HTMLInputElement;
-    setInputValue(keyInput, wrongKeys.secretKey);
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await waitFor(
+        () => {
+          expect(screen.getByRole('heading', { level: 2, name: 'Enter private key' })).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
 
-    await waitFor(
-      () => {
-        expect(screen.getByText('Wrong private key.')).toBeTruthy();
-      },
-      { timeout: 10_000 },
-    );
+      // Wrong valid private key is rejected
+      const wrongKeys = generateAsymmetricKeys();
+      const keyInput = screen.getByLabelText('Your private key') as HTMLInputElement;
+      setInputValue(keyInput, wrongKeys.secretKey);
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
-    // Load matching private key via .private file
-    const keyFileInput = decContainer.querySelector(
-      '#dec-private-key-input-file',
-    ) as HTMLInputElement;
-    selectFilesInInput(keyFileInput, [createFile('key.private', generatedPrivateKey)]);
-    await waitFor(() => {
-      expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
-    });
+      await waitFor(
+        () => {
+          expect(screen.getByText('Wrong private key.')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(
-      () => {
-        expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
-      },
-      { timeout: 10_000 },
-    );
-    expect(screen.getByRole('list', { name: 'Files to decrypt' }).textContent).toContain(
-      'renamed.gz',
-    );
+      // Load matching private key via downloaded RFC 7468 .pem file
+      const keyFileInput = decContainer.querySelector(
+        '#dec-private-key-input-file',
+      ) as HTMLInputElement;
+      selectFilesInInput(keyFileInput, [createFile('key.private.pem', downloadedPrivatePem)]);
+      await waitFor(() => {
+        expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+      });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
-    await waitFor(
-      () => {
-        expect(screen.getByText('Decryption complete')).toBeTruthy();
-      },
-      { timeout: 10_000 },
-    );
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await waitFor(
+        () => {
+          expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+      expect(screen.getByRole('list', { name: 'Files to decrypt' }).textContent).toContain(
+        'renamed.gz',
+      );
 
-    const [decrypted] = await bridge.collectDownloads();
-    expect(decrypted!.filename).toBe('renamed.gz');
-    expect(decrypted!.bytes).toEqual(payload);
+      fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+      await waitFor(
+        () => {
+          expect(screen.getByText('Decryption complete')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+
+      const [decrypted] = await bridge.collectDownloads();
+      expect(decrypted!.filename).toBe('renamed.gz');
+      expect(decrypted!.bytes).toEqual(payload);
+    } finally {
+      downloadsMock.restore();
+    }
   }, 30_000);
 
   test('rejects unencrypted files and bit-flipped tampered ciphertexts through DecryptionTab', async () => {

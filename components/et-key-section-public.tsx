@@ -2,6 +2,7 @@ import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
+import { parsePemKey } from '@/lib/utils';
 import { KeyPairGeneration } from './key-pair-generation';
 import SharedNavigationButtons from './shared-navigation-buttons';
 import { Button } from './ui/button';
@@ -37,8 +38,9 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
 
     try {
       const content = (await file.text()).trim();
+      const parsed = parsePemKey(content, 'public');
       setKeyFileError(null);
-      setPublicKey(content);
+      setPublicKey(parsed ? parsed.key : content);
     } catch {
       setKeyFileError('Could not read the selected key file.');
     }
@@ -65,7 +67,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
           ref={keyFileInputRef}
           id="public-key-input-file"
           type="file"
-          accept=".public,.txt,text/plain"
+          accept=".pem,.public,.txt,application/x-pem-file,text/plain"
           className="sr-only"
           onChange={(event) => void handlePublicKeyFileChange(event)}
         />
@@ -73,14 +75,15 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
           <InputGroupInput
             id="public-key-input"
             required
-            placeholder="Paste Base64 public key or load a .public file"
+            placeholder="Paste public key or load a .pem file"
             value={publicKey}
             aria-invalid={hasError}
             autoComplete="off"
             spellCheck={false}
             onValueChange={(value) => {
+              const parsed = parsePemKey(value, 'public');
               setKeyFileError(null);
-              setPublicKey(value);
+              setPublicKey(parsed ? parsed.key : value);
             }}
           />
           <InputGroupAddon align="inline-end" className="gap-0">
@@ -107,7 +110,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
               >
                 <PaperclipIcon aria-hidden="true" />
               </TooltipTrigger>
-              <TooltipContent side="top">Load .public file</TooltipContent>
+              <TooltipContent side="top">Load .pem file</TooltipContent>
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
@@ -126,7 +129,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
           ) : (
             <FieldError className="flex h-5 items-center gap-1.5">
               <XIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file
+              Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .pem file.
             </FieldError>
           )}
         </div>

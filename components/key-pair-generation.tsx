@@ -4,6 +4,7 @@ import { Dispatch, SetStateAction, useState } from 'react';
 import { DownloadIcon, InfoIcon, RefreshCwIcon, XIcon } from 'lucide-react';
 import { generateAsymmetricKeys } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
+import { formatKeyToPem, PEM_MIME_TYPE } from '@/lib/utils';
 import { startFileDownload } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
@@ -87,7 +88,13 @@ export function KeyPairGeneration({
                   <InputGroupTooltipButton
                     label="Download public key"
                     icon={<DownloadIcon />}
-                    onClick={() => startFileDownload(generatedPublicKey, 'key.public')}
+                    onClick={() =>
+                      startFileDownload(
+                        formatKeyToPem(generatedPublicKey, 'public'),
+                        'key.public.pem',
+                        PEM_MIME_TYPE,
+                      )
+                    }
                   />
                 </InputGroupAddon>
               ) : null}
@@ -115,7 +122,13 @@ export function KeyPairGeneration({
                   <InputGroupTooltipButton
                     label="Download private key"
                     icon={<DownloadIcon />}
-                    onClick={() => startFileDownload(generatedPrivateKey, 'key.private')}
+                    onClick={() =>
+                      startFileDownload(
+                        formatKeyToPem(generatedPrivateKey, 'private'),
+                        'key.private.pem',
+                        PEM_MIME_TYPE,
+                      )
+                    }
                   />
                 </InputGroupAddon>
               ) : null}

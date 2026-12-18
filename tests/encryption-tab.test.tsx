@@ -5,6 +5,7 @@ import { CHUNK_SIZE } from '@/lib/constants';
 import { generateAsymmetricKeys, validateRemotePublicKey, validateSecretKey } from '@/lib/crypto';
 import { useEncryptionFlow } from '@/lib/hooks/use-encryption-flow';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
+import { formatKeyToPem, PEM_MIME_TYPE } from '@/lib/utils';
 import { loadPasswordEvaluator } from '@/lib/zxcvbn';
 import {
   createFailingFile,
@@ -333,15 +334,26 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
     expect(keyInput.getAttribute('aria-invalid')).toBe('true');
     expect(
       screen.getByText(
-        'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.',
+        'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .pem file.',
       ),
     ).toBeTruthy();
     expect(nextBtn.disabled).toBe(true);
 
-    // Secret key pasted in place of public key must be rejected
+    // Secret key (raw or PEM) pasted in place of public key must be rejected
     setInputValue(keyInput, VALID_SECRET_KEY);
     expect(keyInput.getAttribute('aria-invalid')).toBe('true');
     expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(keyInput, formatKeyToPem(VALID_SECRET_KEY, 'private'));
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(nextBtn.disabled).toBe(true);
+
+    // Valid PEM public key (including single-line newline-stripped PEM) normalizes to raw Base64
+    setInputValue(keyInput, formatKeyToPem(VALID_PUBLIC_KEY, 'public').replace(/\r?\n/g, ''));
+    expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
+    expect(keyInput.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
 
     // Valid public key padded with whitespace
     setInputValue(keyInput, `  ${VALID_PUBLIC_KEY}\n`);
@@ -385,7 +397,30 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
       expect(screen.getByText('Could not read the selected key file.')).toBeTruthy();
     });
 
-    // Valid .public file (under 5KB) clears error and populates trimmed key
+    // Valid RFC 7468 .pem file extracts raw Base64 into store and validates
+    const validPemFile = createFile('key.public.pem', formatKeyToPem(VALID_PUBLIC_KEY, 'public'));
+    selectFilesInInput(keyFileInput, [validPemFile]);
+    await waitFor(() => {
+      expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
+    });
+    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.queryByText('Could not read the selected key file.')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Private key .pem file is rejected in public key input
+    const wrongPemFile = createFile('key.private.pem', formatKeyToPem(VALID_SECRET_KEY, 'private'));
+    selectFilesInInput(keyFileInput, [wrongPemFile]);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .pem file.',
+        ),
+      ).toBeTruthy();
+    });
+
+    // Legacy raw Base64 .public file (under 5KB) clears error and populates trimmed key
     const validFile = createFile('recipient.public', `  ${VALID_PUBLIC_KEY}\r\n`);
     selectFilesInInput(keyFileInput, [validFile]);
     await waitFor(() => {
@@ -404,7 +439,7 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
       expect(screen.queryByText('Key file is too large (max 5KB).')).toBeNull();
       expect(
         screen.getByText(
-          'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.',
+          'Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .pem file.',
         ),
       ).toBeTruthy();
     });
@@ -447,14 +482,20 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
       fireEvent.click(privInput);
       expect(clipboardMock.written).toEqual([pubInput.value, privInput.value]);
 
-      // Download generated public & private key files
+      // Download generated public & private key files in RFC 7468 PEM format with application/x-pem-file MIME
       fireEvent.click(screen.getByRole('button', { name: 'Download public key' }));
       fireEvent.click(screen.getByRole('button', { name: 'Download private key' }));
       expect(downloadsMock.downloads).toHaveLength(2);
-      expect(downloadsMock.downloads[0]!.filename).toBe('key.public');
-      expect(await downloadsMock.downloads[0]!.blob.text()).toBe(pubInput.value);
-      expect(downloadsMock.downloads[1]!.filename).toBe('key.private');
-      expect(await downloadsMock.downloads[1]!.blob.text()).toBe(privInput.value);
+      expect(downloadsMock.downloads[0]!.filename).toBe('key.public.pem');
+      expect(downloadsMock.downloads[0]!.blob.type).toBe(PEM_MIME_TYPE);
+      expect(await downloadsMock.downloads[0]!.blob.text()).toBe(
+        formatKeyToPem(pubInput.value, 'public'),
+      );
+      expect(downloadsMock.downloads[1]!.filename).toBe('key.private.pem');
+      expect(downloadsMock.downloads[1]!.blob.type).toBe(PEM_MIME_TYPE);
+      expect(await downloadsMock.downloads[1]!.blob.text()).toBe(
+        formatKeyToPem(privInput.value, 'private'),
+      );
 
       // Generate another pair replaces both keys with distinct values
       const prevPub = pubInput.value;
