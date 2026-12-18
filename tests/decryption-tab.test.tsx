@@ -279,8 +279,8 @@ describe('DecryptionTab — Step 0: File selection & CHECK_FILE inspection (DtFi
     expect(useDecryptionStore.getState().fileKind).toBeNull();
   });
 
-  test('enforces exact minimum file sizes for symmetric (130B) and asymmetric (1779B) files', async () => {
-    // Symmetric: 1 byte too short (113 + 17 - 1 = 129)
+  test('enforces exact minimum file sizes for symmetric (131B) and asymmetric (1780B) files', async () => {
+    // Symmetric: 1 byte too short (114 + 17 - 1 = 130)
     const symTooShort = buildSyntheticEncryptedFile({
       name: 'short-sym.pslpts',
       kind: 'symmetric',
@@ -298,7 +298,7 @@ describe('DecryptionTab — Step 0: File selection & CHECK_FILE inspection (DtFi
       expect(screen.getByText('This file is not encrypted or is corrupted.')).toBeTruthy();
     });
 
-    // Symmetric: exact minimum (0-byte plaintext -> 130B) passes
+    // Symmetric: exact minimum (0-byte plaintext -> 131B) passes
     cleanup();
     resetAllStores();
     sw.clearPosted();
@@ -311,7 +311,7 @@ describe('DecryptionTab — Step 0: File selection & CHECK_FILE inspection (DtFi
     const { container: c2 } = render(<DecryptionTab />);
     await advanceThroughFileCheck(c2, [symExactMin], 'SYMMETRIC_FILE');
 
-    // Asymmetric: 1 byte too short (1762 + 17 - 1 = 1778)
+    // Asymmetric: 1 byte too short (1763 + 17 - 1 = 1779)
     cleanup();
     resetAllStores();
     sw.clearPosted();
@@ -331,7 +331,7 @@ describe('DecryptionTab — Step 0: File selection & CHECK_FILE inspection (DtFi
       expect(screen.getByText('This file is not encrypted or is corrupted.')).toBeTruthy();
     });
 
-    // Asymmetric: exact minimum (1779B) passes
+    // Asymmetric: exact minimum (1780B) passes
     cleanup();
     resetAllStores();
     sw.clearPosted();

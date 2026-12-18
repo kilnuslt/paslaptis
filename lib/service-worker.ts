@@ -5,7 +5,9 @@ import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_DELAY_MS,
+  DIGITAL_SIGNATURE_BYTES,
   ENCRYPTED_FILE_EXTENSION,
+  FILE_DS_BYTES,
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
   FILE_FORMAT_VERSION_BYTES,
@@ -22,10 +24,19 @@ import {
   validatePassword,
   validateRemotePublicKey,
   validateSecretKey,
+  validateSigningPublicKey,
+  validateSigningSecretKey,
 } from './crypto';
 import {
+  DsSignState,
   PullState,
   PushState,
+  dsDestroy,
+  dsFinalSign,
+  dsFinalVerify,
+  dsInitSign,
+  dsInitVerify,
+  dsUpdate,
   ssDestroy,
   ssInitPull,
   ssInitPush,
@@ -46,7 +57,9 @@ const downloadPrefix = `${scope.location.origin}/file`;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
-const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
+const FILE_DS_INDEX = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
+const FILE_EXTENSION_START = FILE_DS_INDEX + FILE_DS_BYTES;
+const DS_CONTEXT = encoder.encode(SIGNATURES.ds);
 
 const session: Session = {};
 
@@ -98,11 +111,23 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
   switch (command.cmd) {
     case 'INIT_ASYMMETRIC_ENCRYPTION':
       return after(CHUNK_DELAY_MS, () => {
-        initAsymmetricEncryption(client, command.remotePublicKey, command.chunk, command.last);
+        initAsymmetricEncryption(
+          client,
+          command.remotePublicKey,
+          command.chunk,
+          command.last,
+          command.signingSecretKey,
+        );
       });
     case 'INIT_SYMMETRIC_ENCRYPTION':
       return after(CHUNK_DELAY_MS, () =>
-        initSymmetricEncryption(client, command.password, command.chunk, command.last),
+        initSymmetricEncryption(
+          client,
+          command.password,
+          command.chunk,
+          command.last,
+          command.signingSecretKey,
+        ),
       );
     case 'PROCEED_ENCRYPTION':
       proceedEncryption(client, command.chunk, command.last);
@@ -115,6 +140,18 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
       return;
     case 'CHECK_FILE':
       checkFile(client, command.prefix);
+      return;
+    case 'INIT_SIGNATURE_VERIFICATION':
+      initSignatureVerification(
+        client,
+        command.signingPublicKey,
+        command.signature,
+        command.chunk,
+        command.last,
+      );
+      return;
+    case 'PROCEED_SIGNATURE_VERIFICATION':
+      proceedSignatureVerification(client, command.chunk, command.last);
       return;
     case 'TEST_SYMMETRIC_DECRYPTION':
       return testSymmetricDecryption(
@@ -198,10 +235,16 @@ function streamTag(last: boolean): StreamTag {
   return last ? TAG_FINAL : TAG_MESSAGE;
 }
 
-function replaceSessionState(next: PushState | PullState, aad: Uint8Array): void {
+function replaceSessionState(
+  next: PushState | PullState,
+  aad: Uint8Array,
+  dsSignState?: DsSignState,
+): void {
   if (session.state) ssDestroy(session.state);
+  if (session.dsSignState) dsDestroy(session.dsSignState);
   session.state = next;
   session.aad = aad;
+  session.dsSignState = dsSignState;
 }
 
 function clearSessionState(): void {
@@ -209,14 +252,35 @@ function clearSessionState(): void {
     ssDestroy(session.state);
     session.state = undefined;
   }
+  if (session.dsSignState) {
+    dsDestroy(session.dsSignState);
+    session.dsSignState = undefined;
+  }
   session.aad = undefined;
   session.extension = undefined;
+}
+
+function clearVerificationState(): void {
+  if (session.dsVerifyState) {
+    dsDestroy(session.dsVerifyState);
+    session.dsVerifyState = undefined;
+  }
+  session.dsSignature = undefined;
 }
 
 function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
   const ciphertext = ssPush(streamState('push'), toBytes(chunk), streamTag(last), session.aad);
   const controller = streamController();
   controller.enqueue(ciphertext);
+
+  if (session.dsSignState) {
+    dsUpdate(session.dsSignState, ciphertext);
+    if (last) {
+      const signature = dsFinalSign(session.dsSignState);
+      session.dsSignState = undefined;
+      controller.enqueue(signature);
+    }
+  }
 
   if (last) {
     controller.close();
@@ -236,6 +300,7 @@ function initAsymmetricEncryption(
   remotePublicKeyBY64: string,
   chunk: Binary,
   last: boolean,
+  signingSecretKeyInput?: string,
 ): void {
   const remotePublicKey = validateRemotePublicKey(remotePublicKeyBY64);
 
@@ -244,28 +309,57 @@ function initAsymmetricEncryption(
     return;
   }
 
+  let signingSecretKey: Uint8Array | undefined;
+  if (signingSecretKeyInput !== undefined) {
+    signingSecretKey = validateSigningSecretKey(signingSecretKeyInput);
+    if (!signingSecretKey) {
+      failEncryption(client, 'INVALID_SIGNING_SECRET_KEY');
+      return;
+    }
+  }
+
   let encapsulated: { cipherText: Uint8Array; sharedSecret: Uint8Array };
   try {
     encapsulated = ml_kem1024_p384.encapsulate(remotePublicKey);
   } catch {
+    if (signingSecretKey) clean(signingSecretKey);
     failEncryption(client, 'INVALID_REMOTE_PUBLIC_KEY');
     return;
   }
 
   const { cipherText, sharedSecret } = encapsulated;
   let fileKey: Uint8Array | undefined;
+  let pushState: PushState | undefined;
+  let dsSignState: DsSignState | undefined;
+  let stateInstalled = false;
   try {
     fileKey = deriveFileKey(sharedSecret);
     const controller = streamController();
-    const filePrefix = buildFilePrefix('asymmetric', session.extension ?? '');
+    const signed = signingSecretKey !== undefined;
+    const filePrefix = buildFilePrefix('asymmetric', session.extension ?? '', signed);
     const { state, header } = ssInitPush(fileKey);
-    replaceSessionState(state, filePrefix.slice());
+    pushState = state;
+    if (signingSecretKey) {
+      dsSignState = dsInitSign(signingSecretKey, { context: DS_CONTEXT });
+    }
+    replaceSessionState(state, filePrefix.slice(), dsSignState);
+    stateInstalled = true;
 
-    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 16B extension
+    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 1B ds flag + 16B extension
     controller.enqueue(cipherText); // 1665B ciphertext
     controller.enqueue(header); // 16B stream header
+    if (dsSignState) {
+      dsUpdate(dsSignState, filePrefix);
+      dsUpdate(dsSignState, cipherText);
+      dsUpdate(dsSignState, header);
+    }
     writeCipherChunk(client, chunk, last);
   } finally {
+    if (!stateInstalled) {
+      if (pushState) ssDestroy(pushState);
+      if (dsSignState) dsDestroy(dsSignState);
+    }
+    if (signingSecretKey) clean(signingSecretKey);
     clean(sharedSecret);
     if (fileKey) clean(fileKey);
   }
@@ -276,28 +370,58 @@ async function initSymmetricEncryption(
   password: string,
   chunk: Binary,
   last: boolean,
+  signingSecretKeyInput?: string,
 ) {
   if (!validatePassword(password)) {
     failEncryption(client, 'INVALID_PASSWORD');
     return;
   }
 
+  let signingSecretKey: Uint8Array | undefined;
+  if (signingSecretKeyInput !== undefined) {
+    signingSecretKey = validateSigningSecretKey(signingSecretKeyInput);
+    if (!signingSecretKey) {
+      failEncryption(client, 'INVALID_SIGNING_SECRET_KEY');
+      return;
+    }
+  }
+
   const salt = randomBytes(SALTBYTES);
-  const passwordKey = await deriveKeyFromPassword(password, salt);
+  let passwordKey: Uint8Array | undefined;
   let fileKey: Uint8Array | undefined;
+  let pushState: PushState | undefined;
+  let dsSignState: DsSignState | undefined;
+  let stateInstalled = false;
   try {
+    passwordKey = await deriveKeyFromPassword(password, salt);
     fileKey = deriveFileKey(passwordKey);
     const controller = streamController();
-    const filePrefix = buildFilePrefix('symmetric', session.extension ?? '');
+    const signed = signingSecretKey !== undefined;
+    const filePrefix = buildFilePrefix('symmetric', session.extension ?? '', signed);
     const { state, header } = ssInitPush(fileKey);
-    replaceSessionState(state, filePrefix.slice());
+    pushState = state;
+    if (signingSecretKey) {
+      dsSignState = dsInitSign(signingSecretKey, { context: DS_CONTEXT });
+    }
+    replaceSessionState(state, filePrefix.slice(), dsSignState);
+    stateInstalled = true;
 
-    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 16B extension
+    controller.enqueue(filePrefix); // 64B magic bytes + 1B version + 1B ds flag + 16B extension
     controller.enqueue(salt); // 16B Argon2id salt
     controller.enqueue(header); // 16B stream header
+    if (dsSignState) {
+      dsUpdate(dsSignState, filePrefix);
+      dsUpdate(dsSignState, salt);
+      dsUpdate(dsSignState, header);
+    }
     writeCipherChunk(client, chunk, last);
   } finally {
-    clean(passwordKey);
+    if (!stateInstalled) {
+      if (pushState) ssDestroy(pushState);
+      if (dsSignState) dsDestroy(dsSignState);
+    }
+    if (signingSecretKey) clean(signingSecretKey);
+    if (passwordKey) clean(passwordKey);
     if (fileKey) clean(fileKey);
   }
 }
@@ -318,9 +442,10 @@ type StreamOpening =
   | { state?: never; aad?: never; error: SwReply };
 
 type ParsedFilePrefix =
-  | { kind: FileKind; extension: string; prefixBytes: Uint8Array; error?: never }
+  | { kind: FileKind; signed: boolean; extension: string; prefixBytes: Uint8Array; error?: never }
   | {
       kind?: never;
+      signed?: never;
       extension?: never;
       prefixBytes?: never;
       error: 'INVALID_FILE' | 'UNSUPPORTED_FILE_VERSION';
@@ -359,10 +484,11 @@ function decodeExtension(slot: Uint8Array): string | undefined {
   return isValidExtension(decoded) ? decoded : undefined;
 }
 
-function buildFilePrefix(kind: FileKind, extension = ''): Uint8Array {
+function buildFilePrefix(kind: FileKind, extension = '', signed = false): Uint8Array {
   const prefix = new Uint8Array(FILE_PREFIX_BYTES);
   prefix.set(encoder.encode(SIGNATURES[kind]), 0);
   prefix[SIGNATURE_BYTES] = FILE_FORMAT_VERSION;
+  prefix[FILE_DS_INDEX] = signed ? 1 : 0;
   prefix.set(encodeExtension(extension), FILE_EXTENSION_START);
   return prefix;
 }
@@ -382,6 +508,11 @@ function parseFilePrefix(prefix: unknown): ParsedFilePrefix {
     return { error: 'INVALID_FILE' };
   }
 
+  const dsFlag = data[FILE_DS_INDEX];
+  if (dsFlag !== 0 && dsFlag !== 1) {
+    return { error: 'INVALID_FILE' };
+  }
+
   const extension = decodeExtension(data.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES));
   if (extension === undefined) {
     return { error: 'INVALID_FILE' };
@@ -389,6 +520,7 @@ function parseFilePrefix(prefix: unknown): ParsedFilePrefix {
 
   return {
     kind,
+    signed: dsFlag === 1,
     extension,
     prefixBytes: data.subarray(0, FILE_PREFIX_BYTES),
   };
@@ -401,7 +533,82 @@ function checkFile(client: Client, prefix: Binary): void {
     return;
   }
 
-  post(client, parsed.kind === 'symmetric' ? 'SYMMETRIC_FILE' : 'ASYMMETRIC_FILE');
+  if (parsed.kind === 'symmetric') {
+    post(client, parsed.signed ? 'SIGNED_SYMMETRIC_FILE' : 'SYMMETRIC_FILE');
+    return;
+  }
+
+  post(client, parsed.signed ? 'SIGNED_ASYMMETRIC_FILE' : 'ASYMMETRIC_FILE');
+}
+
+function initSignatureVerification(
+  client: Client,
+  signingPublicKeyInput: string,
+  signature: Binary,
+  chunk: Binary,
+  last: boolean,
+): void {
+  clearVerificationState();
+
+  const signingPublicKey = validateSigningPublicKey(signingPublicKeyInput);
+  if (!signingPublicKey) {
+    post(client, 'INVALID_SIGNING_PUBLIC_KEY');
+    return;
+  }
+
+  if (!isBinary(signature)) {
+    post(client, 'SIGNATURE_INVALID');
+    return;
+  }
+  const signatureBytes = toBytes(signature);
+  if (signatureBytes.byteLength !== DIGITAL_SIGNATURE_BYTES) {
+    post(client, 'SIGNATURE_INVALID');
+    return;
+  }
+
+  if (!isBinary(chunk)) {
+    post(client, 'INVALID_FILE');
+    return;
+  }
+
+  session.dsVerifyState = dsInitVerify(signingPublicKey, { context: DS_CONTEXT });
+  session.dsSignature = signatureBytes.slice();
+  processVerificationChunk(client, chunk, last);
+}
+
+function proceedSignatureVerification(client: Client, chunk: Binary, last: boolean): void {
+  if (!session.dsVerifyState || !session.dsSignature) {
+    throw new Error('Signature verification is not initialized');
+  }
+  if (!isBinary(chunk)) {
+    clearVerificationState();
+    post(client, 'INVALID_FILE');
+    return;
+  }
+  processVerificationChunk(client, chunk, last);
+}
+
+function processVerificationChunk(client: Client, chunk: Binary, last: boolean): void {
+  const state = session.dsVerifyState;
+  const signature = session.dsSignature;
+  if (!state || !signature) {
+    throw new Error('Signature verification is not initialized');
+  }
+
+  dsUpdate(state, toBytes(chunk));
+
+  if (last) {
+    let valid = false;
+    try {
+      valid = dsFinalVerify(state, signature);
+    } finally {
+      clearVerificationState();
+    }
+    post(client, valid ? 'SIGNATURE_VERIFIED' : 'SIGNATURE_INVALID');
+    return;
+  }
+
+  post(client, 'VERIFICATION_CONTINUE');
 }
 
 function readFileHeader(
@@ -605,7 +812,7 @@ function failDecryption(client: Client, reply: SwReply): void {
   post(client, reply);
 }
 
-// Utils
+// utils
 
 function post(client: Client, reply: SwReply): void {
   client.postMessage({ reply });

@@ -1,6 +1,7 @@
-import { ABYTES, HEADER_BYTES } from './crypto-secretstream';
+import { ABYTES, DS_SIGNATURE_BYTES, HEADER_BYTES } from './crypto-secretstream';
 
 export const STREAM_ABYTES = ABYTES;
+export const DIGITAL_SIGNATURE_BYTES = DS_SIGNATURE_BYTES;
 export const MAX_FILE_SIZE = 1024 * 1024 * 1024;
 export const CHUNK_SIZE = 64 * 1024 * 1024;
 export const CHUNK_DELAY_MS = 300;
@@ -8,14 +9,17 @@ export const SALTBYTES = 16;
 export const SIGNATURES = {
   symmetric: 'da9422ccc3f3990b4034aa6cf9787d2521a05c20a590061d7fa4d56011c9e593',
   asymmetric: 'd833b386b10f5e5ce22f446638db35eb1aca901261e3a955e46bec4bb50e97bd',
+  ds: '01864dd02a8e2a1c2e42b70e0d202ecb7161c8464a887af46f045a69dd65f816',
 } as const;
 
 export const ENCRYPTED_FILE_EXTENSION = '.pslpts';
 export const SIGNATURE_BYTES = 64;
 export const FILE_FORMAT_VERSION = 1;
 export const FILE_FORMAT_VERSION_BYTES = 1;
+export const FILE_DS_BYTES = 1;
 export const FILE_EXTENSION_BYTES = 16;
-export const FILE_PREFIX_BYTES = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_EXTENSION_BYTES;
+export const FILE_PREFIX_BYTES =
+  SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_DS_BYTES + FILE_EXTENSION_BYTES;
 export const STREAM_HEADER_BYTES = HEADER_BYTES;
 export const KEM_CIPHERTEXT_BYTES = 1665;
 export const SYMMETRIC_FILE_HEADER_BYTES = FILE_PREFIX_BYTES + SALTBYTES + STREAM_HEADER_BYTES;

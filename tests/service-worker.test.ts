@@ -2,11 +2,14 @@ import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
-import { sha384 } from '@noble/hashes/sha2.js';
+import { sha384, sha512 } from '@noble/hashes/sha2.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
+  DIGITAL_SIGNATURE_BYTES,
   ENCRYPTED_FILE_EXTENSION,
+  FILE_DS_BYTES,
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
   FILE_FORMAT_VERSION_BYTES,
@@ -19,15 +22,17 @@ import {
   STREAM_HEADER_BYTES,
   SYMMETRIC_FILE_HEADER_BYTES,
 } from '@/lib/constants';
-import { generateAsymmetricKeys } from '@/lib/crypto';
+import { generateAsymmetricKeys, generateSigningKeys } from '@/lib/crypto';
 import {
   ABYTES,
   DEFAULT_REKEY_INTERVAL,
+  DS_SIGNATURE_BYTES,
   HEADER_BYTES,
   KEY_BYTES,
   SIGNATURE,
   TAG_FINAL,
   TAG_MESSAGE,
+  dsStripSignature,
   ssDestroy,
   ssInitPull,
   ssPull,
@@ -39,9 +44,11 @@ import type { SwCommand, SwReply } from '@/types/sw.types';
 const ORIGIN = 'https://paslaptis.test';
 const FILE_URL = `${ORIGIN}/file`;
 const ML_KEM_1024_CT_BYTES = 1568;
-const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
+const FILE_DS_INDEX = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
+const FILE_EXTENSION_START = FILE_DS_INDEX + FILE_DS_BYTES;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const DS_CONTEXT = encoder.encode(SIGNATURES.ds);
 
 type ListenerMap = Map<string, Set<(event: unknown) => void>>;
 
@@ -61,6 +68,8 @@ interface StreamResult {
 
 interface EncryptedArtifact {
   bytes: Uint8Array;
+  signedPayload: Uint8Array;
+  signature?: Uint8Array;
   header: Uint8Array;
   cipherChunks: Uint8Array[];
   response: Response;
@@ -291,6 +300,7 @@ async function encryptSymmetricFlow(
   password: string,
   plainChunks: readonly Uint8Array[],
   filename = 'secret.txt',
+  signingSecretKey?: string,
 ): Promise<EncryptedArtifact> {
   const replies: SwReply[] = [];
 
@@ -306,6 +316,7 @@ async function encryptSymmetricFlow(
   const firstReply = await sendCommand(client, {
     cmd: 'INIT_SYMMETRIC_ENCRYPTION',
     password,
+    ...(signingSecretKey !== undefined ? { signingSecretKey } : {}),
     chunk: plainChunks[0],
     last: plainChunks.length === 1,
   });
@@ -323,14 +334,27 @@ async function encryptSymmetricFlow(
   const stream = await streamPromise;
   expect(stream.ok).toBe(true);
 
+  let signedPayload = stream.data;
+  let signature: Uint8Array | undefined;
+  if (signingSecretKey !== undefined) {
+    const stripped = dsStripSignature(stream.data);
+    if (!stripped) {
+      throw new Error('Expected trailing digital signature');
+    }
+    signedPayload = stripped.payload;
+    signature = stripped.signature;
+  }
+
   const { header, cipherChunks } = splitCipherChunks(
-    stream.data,
+    signedPayload,
     SYMMETRIC_FILE_HEADER_BYTES,
     plainChunks.map((c) => c.byteLength),
   );
 
   return {
     bytes: stream.data,
+    signedPayload,
+    signature,
     header,
     cipherChunks,
     response: fetchResult.response,
@@ -343,6 +367,7 @@ async function encryptAsymmetricFlow(
   remotePublicKey: string,
   plainChunks: readonly Uint8Array[],
   filename = 'secret-asym.bin',
+  signingSecretKey?: string,
 ): Promise<EncryptedArtifact> {
   const replies: SwReply[] = [];
 
@@ -358,6 +383,7 @@ async function encryptAsymmetricFlow(
   const firstReply = await sendCommand(client, {
     cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
     remotePublicKey,
+    ...(signingSecretKey !== undefined ? { signingSecretKey } : {}),
     chunk: plainChunks[0],
     last: plainChunks.length === 1,
   });
@@ -375,19 +401,63 @@ async function encryptAsymmetricFlow(
   const stream = await streamPromise;
   expect(stream.ok).toBe(true);
 
+  let signedPayload = stream.data;
+  let signature: Uint8Array | undefined;
+  if (signingSecretKey !== undefined) {
+    const stripped = dsStripSignature(stream.data);
+    if (!stripped) {
+      throw new Error('Expected trailing digital signature');
+    }
+    signedPayload = stripped.payload;
+    signature = stripped.signature;
+  }
+
   const { header, cipherChunks } = splitCipherChunks(
-    stream.data,
+    signedPayload,
     ASYMMETRIC_FILE_HEADER_BYTES,
     plainChunks.map((c) => c.byteLength),
   );
 
   return {
     bytes: stream.data,
+    signedPayload,
+    signature,
     header,
     cipherChunks,
     response: fetchResult.response,
     replies,
   };
+}
+
+async function verifySignatureFlow(
+  client: MockClient,
+  signingPublicKey: string,
+  signature: Uint8Array,
+  payloadChunks: readonly (Uint8Array | ArrayBuffer)[],
+): Promise<SwReply[]> {
+  const replies: SwReply[] = [];
+  const first = await sendCommand(client, {
+    cmd: 'INIT_SIGNATURE_VERIFICATION',
+    signingPublicKey,
+    signature,
+    chunk: payloadChunks[0],
+    last: payloadChunks.length === 1,
+  });
+  replies.push(first.reply);
+
+  if (first.reply === 'VERIFICATION_CONTINUE') {
+    for (let i = 1; i < payloadChunks.length; i++) {
+      const next = await sendCommand(client, {
+        cmd: 'PROCEED_SIGNATURE_VERIFICATION',
+        chunk: payloadChunks[i],
+        last: i === payloadChunks.length - 1,
+      });
+      replies.push(next.reply);
+      if (next.reply !== 'VERIFICATION_CONTINUE') break;
+    }
+  }
+
+  return replies;
 }
 
 async function decryptSymmetricFlow(
@@ -626,19 +696,16 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
 
     const cases: Array<{ filename: string; expected: string }> = [
       {
-        // RFC 8187 Section 3.2.3 example characters
         filename: '£ and € rates.txt',
         expected:
           'attachment; filename="_ and _ rates.pslpts"; filename*=UTF-8\'\'%C2%A3%20and%20%E2%82%AC%20rates.pslpts',
       },
       {
-        // All RFC 8187 attr-char symbols stay unencoded; *, ', %, (, ), and spaces are percent-encoded
         filename: "!#$&+-.^_`|~*'%( )ą.txt",
         expected:
           "attachment; filename=\"!#$&+-.^_`|~*'%( )_.pslpts\"; filename*=UTF-8''!#$&+-.^_`|~%2A%27%25%28%20%29%C4%85.pslpts",
       },
       {
-        // 4-byte UTF-8 emoji and lone UTF-16 surrogate (replaced with U+FFFD per WHATWG UTF-8 encoding)
         filename: '🔐\uD800.enc',
         expected:
           'attachment; filename="__.pslpts"; filename*=UTF-8\'\'%F0%9F%94%90%EF%BF%BD.pslpts',
@@ -720,17 +787,20 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
 describe('File identification (CHECK_FILE) and header extension metadata', () => {
   test('exports expected header byte constants', () => {
     expect(FILE_FORMAT_VERSION_BYTES).toBe(1);
+    expect(FILE_DS_BYTES).toBe(1);
     expect(FILE_EXTENSION_BYTES).toBe(16);
+    expect(DIGITAL_SIGNATURE_BYTES).toBe(DS_SIGNATURE_BYTES);
+    expect(DIGITAL_SIGNATURE_BYTES).toBe(4627);
     expect(FILE_PREFIX_BYTES).toBe(
-      SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_EXTENSION_BYTES,
+      SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_DS_BYTES + FILE_EXTENSION_BYTES,
     );
-    expect(FILE_PREFIX_BYTES).toBe(81);
+    expect(FILE_PREFIX_BYTES).toBe(82);
     expect(SYMMETRIC_FILE_HEADER_BYTES).toBe(FILE_PREFIX_BYTES + SALTBYTES + STREAM_HEADER_BYTES);
-    expect(SYMMETRIC_FILE_HEADER_BYTES).toBe(113);
+    expect(SYMMETRIC_FILE_HEADER_BYTES).toBe(114);
     expect(ASYMMETRIC_FILE_HEADER_BYTES).toBe(
       FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES + STREAM_HEADER_BYTES,
     );
-    expect(ASYMMETRIC_FILE_HEADER_BYTES).toBe(1762);
+    expect(ASYMMETRIC_FILE_HEADER_BYTES).toBe(1763);
   });
 
   test('identifies valid symmetric and asymmetric files', async () => {
@@ -769,7 +839,6 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
       ).reply,
     ).toBe('UNSUPPORTED_FILE_VERSION');
 
-    // Truncated before full FILE_PREFIX_BYTES (missing or partial extension slot)
     expect(
       (
         await sendCommand(client, {
@@ -790,12 +859,12 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
     for (const badVersion of [0, 2, 255]) {
       const badSym = concatBytes([
         encoder.encode(SIGNATURES.symmetric),
-        new Uint8Array([badVersion]),
+        new Uint8Array([badVersion, 0]),
         new Uint8Array(FILE_EXTENSION_BYTES),
       ]);
       const badAsym = concatBytes([
         encoder.encode(SIGNATURES.asymmetric),
-        new Uint8Array([badVersion]),
+        new Uint8Array([badVersion, 0]),
         new Uint8Array(FILE_EXTENSION_BYTES),
       ]);
 
@@ -807,19 +876,34 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
       );
     }
 
+    for (const badDsByte of [2, 3, 128, 255]) {
+      const badDsPrefix = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
+      badDsPrefix[FILE_DS_INDEX] = badDsByte;
+      expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: badDsPrefix })).reply).toBe(
+        'INVALID_FILE',
+      );
+      expect(
+        (
+          await sendCommand(client, {
+            cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+            filename: 'bad-ds.pslpts',
+            prefix: badDsPrefix,
+          })
+        ).reply,
+      ).toBe('INVALID_FILE');
+    }
+
     const flippedSig = flipBit(symSingle.header.subarray(0, FILE_PREFIX_BYTES), 10);
     expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: flippedSig })).reply).toBe(
       'INVALID_FILE',
     );
 
-    // Dirty non-zero padding after NUL terminator in extension slot
     const dirtyPadding = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
     dirtyPadding[FILE_PREFIX_BYTES - 1] = 0x01;
     expect((await sendCommand(client, { cmd: 'CHECK_FILE', prefix: dirtyPadding })).reply).toBe(
       'INVALID_FILE',
     );
 
-    // Invalid UTF-8 bytes in extension slot
     const badUtf8 = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
     badUtf8.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
     badUtf8[FILE_EXTENSION_START] = 0xff;
@@ -828,7 +912,6 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
       'INVALID_FILE',
     );
 
-    // Disallowed characters in extension slot (path separators, dots, whitespace, control chars)
     for (const badExt of ['a/b', 'a\\b', '.exe', 'tar.gz', 'a b', 'ex\ne']) {
       const badSlot = symSingle.header.subarray(0, FILE_PREFIX_BYTES).slice();
       badSlot.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
@@ -946,7 +1029,6 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
       }
     }
 
-    // Non-ASCII UTF-8 extension roundtrip
     const utf8Enc = await encryptAsymmetricFlow(
       client,
       recipientKeys.publicKey,
@@ -967,7 +1049,6 @@ describe('File identification (CHECK_FILE) and header extension metadata', () =>
       'attachment; filename="dokumentas.___"; filename*=UTF-8\'\'dokumentas.%C4%85%C4%8D%C4%99',
     );
 
-    // PREPARE_FILE_NAME_DECRYPTION rejects invalid/unsupported prefixes and clears stale filename
     const badPrefixReply = await sendCommand(client, {
       cmd: 'PREPARE_FILE_NAME_DECRYPTION',
       filename: 'broken.pslpts',
@@ -1255,7 +1336,6 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
     expect(dec.stream.ok).toBe(true);
     expect(dec.stream.data).toEqual(SINGLE_PLAIN);
 
-    // Mislabeled PEM (PRIVATE KEY label around public key material) rejected for encryption
     const mislabeledPub = await sendCommand(client, {
       cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
       remotePublicKey: formatKeyToPem(recipientKeys.publicKey, 'private'),
@@ -1264,7 +1344,6 @@ describe('Asymmetric (ML-KEM-1024 + P-384) encryption & decryption flow', () => 
     });
     expect(mislabeledPub.reply).toBe('INVALID_REMOTE_PUBLIC_KEY');
 
-    // Mislabeled PEM (PUBLIC KEY label around private key material) rejected for decryption
     const mislabeledSec = await sendCommand(client, {
       cmd: 'TEST_ASYMMETRIC_DECRYPTION',
       secretKey: formatKeyToPem(recipientKeys.secretKey, 'public'),
@@ -1701,7 +1780,6 @@ describe('Cryptographic security & attack resistance', () => {
       ).reply,
     ).toBe('INVALID_FILE');
 
-    // Tampering header extension (e.g. txt -> exe) is caught by Poly1305 AAD authentication
     const tamperedSymExt = symSingle.header.slice();
     tamperedSymExt.fill(0, FILE_EXTENSION_START, FILE_PREFIX_BYTES);
     tamperedSymExt.set(encoder.encode('exe'), FILE_EXTENSION_START);
@@ -1752,7 +1830,6 @@ describe('Cryptographic security & attack resistance', () => {
     expect(decTamperedAsymExt.stream.ok).toBe(false);
     expect(decTamperedAsymExt.stream.data.byteLength).toBe(0);
 
-    // Dirty padding byte in extension slot fails header validation immediately
     const dirtySymExtPadding = symSingle.header.slice();
     dirtySymExtPadding[FILE_PREFIX_BYTES - 1] = 0x01;
     expect(
@@ -2400,4 +2477,416 @@ describe('Cryptographic security & attack resistance', () => {
     expect(decResult.ok).toBe(true);
     expect(decResult.data).toEqual(concatBytes(MULTI_PLAIN));
   }, 15_000);
+});
+
+describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SHA-512)', () => {
+  const signerKeys = generateSigningKeys();
+  const otherSignerKeys = generateSigningKeys();
+
+  test('encrypts and signs symmetric and asymmetric files (single, multi-chunk, empty) with FIPS 204 wire format and independent verification', async () => {
+    const client = createMockClient();
+    const signerPkBytes = Uint8Array.fromBase64(signerKeys.publicKey);
+    const prehash = ml_dsa87.prehash(sha512);
+
+    expect(symSingle.header[FILE_DS_INDEX]).toBe(0);
+    expect(asymSingle.header[FILE_DS_INDEX]).toBe(0);
+
+    const signedSymMulti = await encryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      MULTI_PLAIN,
+      'signed-report.pdf',
+      signerKeys.secretKey,
+    );
+    expect(signedSymMulti.replies).toEqual([
+      'FILE_PREPARED_ENCRYPTION',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_FINISHED',
+    ]);
+    expect(signedSymMulti.header[FILE_DS_INDEX]).toBe(1);
+    expect(signedSymMulti.signature?.byteLength).toBe(DIGITAL_SIGNATURE_BYTES);
+    expect(signedSymMulti.bytes.byteLength).toBe(
+      signedSymMulti.signedPayload.byteLength + DIGITAL_SIGNATURE_BYTES,
+    );
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: signedSymMulti.header.subarray(0, FILE_PREFIX_BYTES),
+        })
+      ).reply,
+    ).toBe('SIGNED_SYMMETRIC_FILE');
+
+    expect(
+      prehash.verify(signedSymMulti.signature!, signedSymMulti.signedPayload, signerPkBytes, {
+        context: DS_CONTEXT,
+      }),
+    ).toBe(true);
+    expect(
+      prehash.verify(signedSymMulti.signature!, signedSymMulti.signedPayload, signerPkBytes),
+    ).toBe(false);
+    expect(
+      prehash.verify(signedSymMulti.signature!, signedSymMulti.signedPayload, signerPkBytes, {
+        context: encoder.encode(SIGNATURES.symmetric),
+      }),
+    ).toBe(false);
+
+    const signingPrivatePem = formatKeyToPem(signerKeys.secretKey, 'private');
+    const signedAsymMulti = await encryptAsymmetricFlow(
+      client,
+      formatKeyToPem(recipientKeys.publicKey, 'public'),
+      MULTI_PLAIN,
+      'signed-archive.tar.gz',
+      signingPrivatePem,
+    );
+    expect(signedAsymMulti.replies).toEqual([
+      'FILE_PREPARED_ENCRYPTION',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_CONTINUE',
+      'ENCRYPTION_FINISHED',
+    ]);
+    expect(signedAsymMulti.header[FILE_DS_INDEX]).toBe(1);
+    expect(signedAsymMulti.signature?.byteLength).toBe(DIGITAL_SIGNATURE_BYTES);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: signedAsymMulti.header.subarray(0, FILE_PREFIX_BYTES),
+        })
+      ).reply,
+    ).toBe('SIGNED_ASYMMETRIC_FILE');
+    expect(
+      prehash.verify(signedAsymMulti.signature!, signedAsymMulti.signedPayload, signerPkBytes, {
+        context: DS_CONTEXT,
+      }),
+    ).toBe(true);
+
+    const signedEmpty = await encryptAsymmetricFlow(
+      client,
+      recipientKeys.publicKey,
+      [new Uint8Array(0)],
+      'empty.txt',
+      signerKeys.secretKey,
+    );
+    expect(signedEmpty.bytes.byteLength).toBe(
+      ASYMMETRIC_FILE_HEADER_BYTES + STREAM_ABYTES + DIGITAL_SIGNATURE_BYTES,
+    );
+    expect(
+      prehash.verify(signedEmpty.signature!, signedEmpty.signedPayload, signerPkBytes, {
+        context: DS_CONTEXT,
+      }),
+    ).toBe(true);
+
+    const signingPublicPem = formatKeyToPem(signerKeys.publicKey, 'public');
+
+    const symVerifyReplies = await verifySignatureFlow(
+      client,
+      signingPublicPem,
+      signedSymMulti.signature!,
+      [signedSymMulti.header, ...signedSymMulti.cipherChunks],
+    );
+    expect(symVerifyReplies).toEqual([
+      'VERIFICATION_CONTINUE',
+      'VERIFICATION_CONTINUE',
+      'VERIFICATION_CONTINUE',
+      'SIGNATURE_VERIFIED',
+    ]);
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: SYM_PASSWORD,
+          fileHeader: signedSymMulti.header,
+          chunk: signedSymMulti.cipherChunks[0],
+          last: false,
+        })
+      ).reply,
+    ).toBe('DECRYPTION_TEST_PASSED');
+
+    const decSym = await decryptSymmetricFlow(
+      client,
+      SYM_PASSWORD,
+      signedSymMulti.header,
+      signedSymMulti.cipherChunks,
+      'signed-report.pslpts',
+    );
+    expect(decSym.replies).toEqual([
+      'FILE_PREPARED_DECRYPTION',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FINISHED',
+    ]);
+    expect(decSym.stream.ok).toBe(true);
+    expect(decSym.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+    expect(decSym.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="signed-report.pdf"',
+    );
+
+    const asymVerifyReplies = await verifySignatureFlow(
+      client,
+      `  ${signerKeys.publicKey}\n`,
+      signedAsymMulti.signature!,
+      [signedAsymMulti.signedPayload.slice().buffer],
+    );
+    expect(asymVerifyReplies).toEqual(['SIGNATURE_VERIFIED']);
+
+    const decAsym = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      signedAsymMulti.header,
+      signedAsymMulti.cipherChunks,
+      'signed-archive.tar.pslpts',
+    );
+    expect(decAsym.replies).toEqual([
+      'FILE_PREPARED_DECRYPTION',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_CONTINUE',
+      'DECRYPTION_FINISHED',
+    ]);
+    expect(decAsym.stream.ok).toBe(true);
+    expect(decAsym.stream.data).toEqual(concatBytes(MULTI_PLAIN));
+    expect(decAsym.response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="signed-archive.tar.gz"',
+    );
+
+    const emptyVerifyReplies = await verifySignatureFlow(
+      client,
+      signerKeys.publicKey,
+      signedEmpty.signature!,
+      [signedEmpty.signedPayload],
+    );
+    expect(emptyVerifyReplies).toEqual(['SIGNATURE_VERIFIED']);
+    const decEmpty = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      signedEmpty.header,
+      signedEmpty.cipherChunks,
+      'empty.pslpts',
+    );
+    expect(decEmpty.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FINISHED']);
+    expect(decEmpty.stream.ok).toBe(true);
+    expect(decEmpty.stream.data.byteLength).toBe(0);
+  }, 20_000);
+
+  test('verifies across arbitrary chunk splits and rejects every form of tampering and wrong keys', async () => {
+    const client = createMockClient();
+    const signed = await encryptAsymmetricFlow(
+      client,
+      recipientKeys.publicKey,
+      MULTI_PLAIN,
+      'tamper-target.bin',
+      signerKeys.secretKey,
+    );
+    const payload = signed.signedPayload;
+    const sig = signed.signature!;
+
+    const backing = new Uint8Array(payload.byteLength + 16);
+    backing.fill(0x55);
+    backing.set(payload, 7);
+    const payloadView = backing.subarray(7, 7 + payload.byteLength);
+    const arbitraryChunks = [
+      payloadView.subarray(0, 13),
+      payloadView.subarray(13, FILE_PREFIX_BYTES),
+      payloadView.subarray(FILE_PREFIX_BYTES, ASYMMETRIC_FILE_HEADER_BYTES + 1),
+      payloadView.subarray(ASYMMETRIC_FILE_HEADER_BYTES + 1),
+    ];
+    expect(await verifySignatureFlow(client, signerKeys.publicKey, sig, arbitraryChunks)).toEqual([
+      'VERIFICATION_CONTINUE',
+      'VERIFICATION_CONTINUE',
+      'VERIFICATION_CONTINUE',
+      'SIGNATURE_VERIFIED',
+    ]);
+
+    expect(await verifySignatureFlow(client, otherSignerKeys.publicKey, sig, [payload])).toEqual([
+      'SIGNATURE_INVALID',
+    ]);
+
+    const tamperOffsets = [
+      0,
+      SIGNATURE_BYTES,
+      FILE_DS_INDEX,
+      FILE_EXTENSION_START,
+      FILE_PREFIX_BYTES + 5,
+      FILE_PREFIX_BYTES + ML_KEM_1024_CT_BYTES + 5,
+      ASYMMETRIC_FILE_HEADER_BYTES - 1,
+      ASYMMETRIC_FILE_HEADER_BYTES + 2,
+      payload.byteLength - 1,
+    ];
+    for (const offset of tamperOffsets) {
+      expect(
+        await verifySignatureFlow(client, signerKeys.publicKey, sig, [flipBit(payload, offset)]),
+      ).toEqual(['SIGNATURE_INVALID']);
+    }
+
+    for (const sigPos of [0, Math.floor(sig.byteLength / 2), sig.byteLength - 1]) {
+      expect(
+        await verifySignatureFlow(client, signerKeys.publicKey, flipBit(sig, sigPos), [payload]),
+      ).toEqual(['SIGNATURE_INVALID']);
+    }
+    expect(
+      await verifySignatureFlow(
+        client,
+        signerKeys.publicKey,
+        sig.subarray(0, DIGITAL_SIGNATURE_BYTES - 1),
+        [payload],
+      ),
+    ).toEqual(['SIGNATURE_INVALID']);
+    expect(
+      await verifySignatureFlow(
+        client,
+        signerKeys.publicKey,
+        concatBytes([sig, new Uint8Array([0])]),
+        [payload],
+      ),
+    ).toEqual(['SIGNATURE_INVALID']);
+
+    const badPublicKeys = [
+      '',
+      '!!!not-base64!!!',
+      new Uint8Array(ml_dsa87.lengths.publicKey! - 1).toBase64(),
+      new Uint8Array(ml_dsa87.lengths.publicKey! + 1).toBase64(),
+      recipientKeys.publicKey,
+      signerKeys.secretKey,
+      formatKeyToPem(signerKeys.publicKey, 'private'),
+    ];
+    for (const badPk of badPublicKeys) {
+      expect(await verifySignatureFlow(client, badPk, sig, [payload])).toEqual([
+        'INVALID_SIGNING_PUBLIC_KEY',
+      ]);
+    }
+
+    expect(() =>
+      dispatchMessage(
+        { cmd: 'PROCEED_SIGNATURE_VERIFICATION', chunk: payload, last: true },
+        client,
+      ),
+    ).toThrow('Signature verification is not initialized');
+  }, 15_000);
+
+  test('prevents signature-stripping downgrade, signature-injection, unstripped decryption, and invalid signing secret keys', async () => {
+    const client = createMockClient();
+
+    const signedAsym = await encryptAsymmetricFlow(
+      client,
+      recipientKeys.publicKey,
+      [SINGLE_PLAIN],
+      'downgrade.txt',
+      signerKeys.secretKey,
+    );
+    const downgradedHeader = signedAsym.header.slice();
+    downgradedHeader[FILE_DS_INDEX] = 0;
+
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'CHECK_FILE',
+          prefix: downgradedHeader.subarray(0, FILE_PREFIX_BYTES),
+        })
+      ).reply,
+    ).toBe('ASYMMETRIC_FILE');
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: downgradedHeader,
+          chunk: signedAsym.cipherChunks[0],
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+    const decDowngraded = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      downgradedHeader,
+      signedAsym.cipherChunks,
+    );
+    expect(decDowngraded.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
+    expect(decDowngraded.stream.ok).toBe(false);
+    expect(decDowngraded.stream.data.byteLength).toBe(0);
+
+    const forgedHeader = asymSingle.header.slice();
+    forgedHeader[FILE_DS_INDEX] = 1;
+    const forgedPayload = concatBytes([forgedHeader, ...asymSingle.cipherChunks]);
+    const forgedSig = ml_dsa87
+      .prehash(sha512)
+      .sign(forgedPayload, Uint8Array.fromBase64(otherSignerKeys.secretKey), {
+        context: DS_CONTEXT,
+      });
+    expect(
+      await verifySignatureFlow(client, otherSignerKeys.publicKey, forgedSig, [forgedPayload]),
+    ).toEqual(['SIGNATURE_VERIFIED']);
+    const decForged = await decryptAsymmetricFlow(
+      client,
+      recipientKeys.secretKey,
+      forgedHeader,
+      asymSingle.cipherChunks,
+    );
+    expect(decForged.replies).toEqual(['FILE_PREPARED_DECRYPTION', 'DECRYPTION_FAILED']);
+    expect(decForged.stream.ok).toBe(false);
+
+    const unstrippedLastChunk = concatBytes([signedAsym.cipherChunks[0], signedAsym.signature!]);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+          secretKey: recipientKeys.secretKey,
+          fileHeader: signedAsym.header,
+          chunk: unstrippedLastChunk,
+          last: true,
+        })
+      ).reply,
+    ).toBe('WRONG_SECRET_KEY');
+
+    const badSigningSecretKeys = [
+      '',
+      '!!!not-base64!!!',
+      new Uint8Array(ml_dsa87.lengths.secretKey! - 1).toBase64(),
+      new Uint8Array(ml_dsa87.lengths.secretKey! + 1).toBase64(),
+      new Uint8Array(ml_dsa87.lengths.secretKey!).fill(0xff).toBase64(),
+      recipientKeys.secretKey,
+      signerKeys.publicKey,
+      formatKeyToPem(signerKeys.secretKey, 'public'),
+    ];
+
+    for (const badSk of badSigningSecretKeys) {
+      await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'bad-sk.txt' });
+      const asymFetch = dispatchFetch(FILE_URL);
+      const asymStream = consumeStream(asymFetch.response!);
+      expect(
+        (
+          await sendCommand(client, {
+            cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+            remotePublicKey: recipientKeys.publicKey,
+            signingSecretKey: badSk,
+            chunk: SINGLE_PLAIN,
+            last: true,
+          })
+        ).reply,
+      ).toBe('INVALID_SIGNING_SECRET_KEY');
+      const asymRes = await asymStream;
+      expect(asymRes.ok).toBe(false);
+      expect(asymRes.data.byteLength).toBe(0);
+    }
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'bad-sk-sym.txt' });
+    const symFetch = dispatchFetch(FILE_URL);
+    const symStream = consumeStream(symFetch.response!);
+    expect(
+      (
+        await sendCommand(client, {
+          cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+          password: SYM_PASSWORD,
+          signingSecretKey: formatKeyToPem(signerKeys.secretKey, 'public'),
+          chunk: SINGLE_PLAIN,
+          last: true,
+        })
+      ).reply,
+    ).toBe('INVALID_SIGNING_SECRET_KEY');
+    const symRes = await symStream;
+    expect(symRes.ok).toBe(false);
+    expect(symRes.data.byteLength).toBe(0);
+  }, 20_000);
 });

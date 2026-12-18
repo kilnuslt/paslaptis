@@ -3,9 +3,11 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'motion/react';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
+  FILE_DS_BYTES,
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
   FILE_FORMAT_VERSION_BYTES,
+  FILE_PREFIX_BYTES,
   SIGNATURE_BYTES,
   SIGNATURES,
   STREAM_ABYTES,
@@ -521,9 +523,16 @@ export function buildEncryptedHeaderBytes(options: {
   kind: FileKind;
   extension?: string;
   version?: number;
+  signed?: boolean;
   signatureOverride?: string;
 }): Uint8Array {
-  const { kind, extension = '', version = FILE_FORMAT_VERSION, signatureOverride } = options;
+  const {
+    kind,
+    extension = '',
+    version = FILE_FORMAT_VERSION,
+    signed = false,
+    signatureOverride,
+  } = options;
   const headerLength =
     kind === 'symmetric' ? SYMMETRIC_FILE_HEADER_BYTES : ASYMMETRIC_FILE_HEADER_BYTES;
   const header = new Uint8Array(headerLength);
@@ -531,20 +540,17 @@ export function buildEncryptedHeaderBytes(options: {
   const sigBytes = encoder.encode(signatureOverride ?? SIGNATURES[kind]);
   header.set(sigBytes.subarray(0, SIGNATURE_BYTES), 0);
   header[SIGNATURE_BYTES] = version;
+  header[SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES] = signed ? 1 : 0;
 
   if (extension) {
     const extBytes = encoder.encode(extension);
     header.set(
       extBytes.subarray(0, FILE_EXTENSION_BYTES),
-      SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES,
+      SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_DS_BYTES,
     );
   }
 
-  for (
-    let i = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_EXTENSION_BYTES;
-    i < headerLength;
-    i++
-  ) {
+  for (let i = FILE_PREFIX_BYTES; i < headerLength; i++) {
     header[i] = (i * 17) & 0xff;
   }
 

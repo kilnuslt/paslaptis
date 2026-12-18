@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { generateAsymmetricKeys, validateRemotePublicKey, validateSecretKey } from '@/lib/crypto';
+import {
+  generateAsymmetricKeys,
+  generateSigningKeys,
+  validateRemotePublicKey,
+  validateSecretKey,
+  validateSigningPublicKey,
+  validateSigningSecretKey,
+} from '@/lib/crypto';
 import {
   extractKeyBase64,
   formatKeyToPem,
@@ -110,25 +117,25 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
       '',
       VALID_PUBLIC_KEY,
       VALID_SECRET_KEY,
-      // Mismatched BEGIN / END labels
+      // mismatched BEGIN/END labels
       `-----BEGIN PUBLIC KEY-----\n${VALID_SECRET_KEY}\n-----END PRIVATE KEY-----\n`,
       `-----BEGIN PRIVATE KEY-----\n${VALID_SECRET_KEY}\n-----END PUBLIC KEY-----\n`,
-      // Unsupported label
+      // unsupported label
       `-----BEGIN RSA PUBLIC KEY-----\n${VALID_PUBLIC_KEY}\n-----END RSA PUBLIC KEY-----\n`,
-      // Missing END / BEGIN
+      // missing END / BEGIN
       `-----BEGIN PUBLIC KEY-----\n${VALID_PUBLIC_KEY}\n`,
       `${VALID_PUBLIC_KEY}\n-----END PUBLIC KEY-----\n`,
-      // Empty body
+      // empty body
       '-----BEGIN PUBLIC KEY-----\n\n-----END PUBLIC KEY-----\n',
-      // Invalid base64 body
+      // invalid base64 body
       '-----BEGIN PRIVATE KEY-----\nnot-valid-base64!!!\n-----END PRIVATE KEY-----\n',
       '-----BEGIN PRIVATE KEY-----\nAB==\n-----END PRIVATE KEY-----\n',
-      // Extraneous text outside boundaries
+      // extraneous text outside boundaries
       `prefix\n${privatePem}`,
       `${privatePem}suffix`,
-      // Multiple PEM blocks concatenated
+      // multiple PEM blocks concatenated
       `${publicPem}\n${publicPem}`,
-      // Legacy PEM header inside body
+      // legacy PEM header inside body
       `-----BEGIN PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${VALID_SECRET_KEY}\n-----END PRIVATE KEY-----\n`,
     ];
 
@@ -161,7 +168,6 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
       Uint8Array.fromBase64(VALID_PUBLIC_KEY),
     );
     expect(validateRemotePublicKey(privatePem)).toBeUndefined();
-    // Even if a PRIVATE KEY PEM wraps public-key-length bytes, label check must reject it
     expect(validateRemotePublicKey(formatKeyToPem(VALID_PUBLIC_KEY, 'private'))).toBeUndefined();
 
     const parsedSecretFromPem = validateSecretKey(privatePem);
@@ -173,7 +179,39 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
     parsedSecretFromRaw?.fill(0);
 
     expect(validateSecretKey(publicPem)).toBeUndefined();
-    // Even if a PUBLIC KEY PEM wraps secret-key-length bytes, label check must reject it
     expect(validateSecretKey(formatKeyToPem(VALID_SECRET_KEY, 'public'))).toBeUndefined();
+  });
+
+  test('validateSigningPublicKey and validateSigningSecretKey validate ML-DSA-87 PEM and raw Base64 keys', () => {
+    const signingKeys = generateSigningKeys();
+    const publicPem = formatKeyToPem(signingKeys.publicKey, 'public');
+    const privatePem = formatKeyToPem(signingKeys.secretKey, 'private');
+
+    expect(validateSigningPublicKey(publicPem)).toEqual(
+      Uint8Array.fromBase64(signingKeys.publicKey),
+    );
+    expect(validateSigningPublicKey(signingKeys.publicKey)).toEqual(
+      Uint8Array.fromBase64(signingKeys.publicKey),
+    );
+    expect(validateSigningPublicKey(privatePem)).toBeUndefined();
+    expect(
+      validateSigningPublicKey(formatKeyToPem(signingKeys.publicKey, 'private')),
+    ).toBeUndefined();
+    expect(validateSigningPublicKey(VALID_PUBLIC_KEY)).toBeUndefined();
+
+    const parsedSecretFromPem = validateSigningSecretKey(privatePem);
+    expect(parsedSecretFromPem).toEqual(Uint8Array.fromBase64(signingKeys.secretKey));
+    parsedSecretFromPem?.fill(0);
+
+    const parsedSecretFromRaw = validateSigningSecretKey(signingKeys.secretKey);
+    expect(parsedSecretFromRaw).toEqual(Uint8Array.fromBase64(signingKeys.secretKey));
+    parsedSecretFromRaw?.fill(0);
+
+    expect(validateSigningSecretKey(publicPem)).toBeUndefined();
+    expect(
+      validateSigningSecretKey(formatKeyToPem(signingKeys.secretKey, 'public')),
+    ).toBeUndefined();
+    expect(validateSigningSecretKey(VALID_SECRET_KEY)).toBeUndefined();
+    expect(validateSigningSecretKey(new Uint8Array(4896).fill(0xff).toBase64())).toBeUndefined();
   });
 });

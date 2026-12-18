@@ -1,11 +1,17 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
-import { sha384 } from '@noble/hashes/sha2.js';
+import { sha384, sha512 } from '@noble/hashes/sha2.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { SIGNATURES } from '@/lib/constants';
 import {
   ABYTES,
   DEFAULT_REKEY_INTERVAL,
+  DS_DIGEST_BYTES,
+  DS_MAX_CONTEXT_BYTES,
+  DS_PUBLIC_KEY_BYTES,
+  DS_SECRET_KEY_BYTES,
+  DS_SIGNATURE_BYTES,
   HEADER_BYTES,
   KEY_BYTES,
   MAC_BYTES,
@@ -16,12 +22,22 @@ import {
   TAG_FINAL,
   TAG_MESSAGE,
   TAG_REKEY,
+  dsDestroy,
+  dsFinalSign,
+  dsFinalVerify,
+  dsInitSign,
+  dsInitVerify,
+  dsStripSignature,
+  dsUpdate,
+  isValidDsSecretKeyEncoding,
   ssDestroy,
   ssInitPull,
   ssInitPush,
   ssPull,
   ssPush,
   ssRekey,
+  type DsSignState,
+  type DsVerifyState,
   type PullState,
   type PushState,
   type StreamTag,
@@ -914,7 +930,6 @@ describe('finalization, ssDestroy(), direction enforcement, and corrupted state 
 
     const validCt = ssPush(pushState, encoder.encode('seed'), TAG_MESSAGE);
 
-    // Trigger buildAad failure via an oversized additionalData byteLength.
     const badAd = new Uint8Array(0);
     Object.defineProperty(badAd, 'byteLength', { value: Number.MAX_SAFE_INTEGER });
 
@@ -935,13 +950,11 @@ describe('finalization, ssDestroy(), direction enforcement, and corrupted state 
         RangeError,
       );
       expect(() => ssPull(pullState, validCt, badAd)).toThrow(RangeError);
-      // No nonce buffer should have been populated and left unwiped.
       expect(seenBuffers.every((buf) => isAllZero(buf))).toBe(true);
     } finally {
       dvSpy.mockRestore();
     }
 
-    // Trigger hkdf failure during ssRekey() and verify the salt (copy of noncePrefix) is wiped.
     let capturedSalt: Uint8Array | undefined;
     const saltSpy = spyOn(DataView.prototype, 'setBigUint64').mockImplementation(function (
       this: DataView,
@@ -968,5 +981,244 @@ describe('finalization, ssDestroy(), direction enforcement, and corrupted state 
       shaSpy.mockRestore();
       saltSpy.mockRestore();
     }
+  });
+});
+
+describe('FIPS 204 HashML-DSA-87 (SHA-512) streaming digital signatures', () => {
+  const dsContext = encoder.encode(SIGNATURES.ds);
+  const { publicKey: dsPk, secretKey: dsSk } = ml_dsa87.keygen();
+  const { publicKey: otherPk } = ml_dsa87.keygen();
+
+  test('exports expected ML-DSA-87 and SHA-512 byte-size constants', () => {
+    expect(DS_PUBLIC_KEY_BYTES).toBe(2592);
+    expect(DS_SECRET_KEY_BYTES).toBe(4896);
+    expect(DS_SIGNATURE_BYTES).toBe(4627);
+    expect(DS_DIGEST_BYTES).toBe(64);
+    expect(DS_MAX_CONTEXT_BYTES).toBe(255);
+    expect(dsContext.byteLength).toBe(64);
+  });
+
+  test('rejects invalid keys, malformed ETA secret key encodings, and invalid context options', () => {
+    for (const badLen of [0, 1, 32, DS_SECRET_KEY_BYTES - 1, DS_SECRET_KEY_BYTES + 1]) {
+      expect(() => dsInitSign(new Uint8Array(badLen))).toThrow(RangeError);
+    }
+    for (const badLen of [0, 1, 32, DS_PUBLIC_KEY_BYTES - 1, DS_PUBLIC_KEY_BYTES + 1]) {
+      expect(() => dsInitVerify(new Uint8Array(badLen))).toThrow(RangeError);
+    }
+    for (const badType of [null, undefined, 'key', 123, {}]) {
+      expect(() => dsInitSign(badType as unknown as Uint8Array)).toThrow(TypeError);
+      expect(() => dsInitVerify(badType as unknown as Uint8Array)).toThrow(TypeError);
+    }
+
+    const badEtaSk = new Uint8Array(DS_SECRET_KEY_BYTES).fill(0xff);
+    expect(isValidDsSecretKeyEncoding(badEtaSk)).toBe(false);
+    expect(() => dsInitSign(badEtaSk)).toThrow(RangeError);
+    expect(isValidDsSecretKeyEncoding(dsSk)).toBe(true);
+
+    expect(() => dsInitSign(dsSk, { context: new Uint8Array(DS_MAX_CONTEXT_BYTES + 1) })).toThrow(
+      RangeError,
+    );
+    expect(() => dsInitVerify(dsPk, { context: new Uint8Array(DS_MAX_CONTEXT_BYTES + 1) })).toThrow(
+      RangeError,
+    );
+    expect(() => dsInitSign(dsSk, { context: 'ctx' as unknown as Uint8Array })).toThrow(TypeError);
+    expect(() => dsInitVerify(dsPk, { context: null as unknown as Uint8Array })).toThrow(TypeError);
+
+    const maxCtx = new Uint8Array(DS_MAX_CONTEXT_BYTES).fill(0x42);
+    const s0 = dsInitSign(dsSk, { context: new Uint8Array(0) });
+    const s255 = dsInitSign(dsSk, { context: maxCtx });
+    dsDestroy(s0);
+    dsDestroy(s255);
+  });
+
+  test('is bit-for-bit interoperable with noble ml_dsa87.prehash(sha512) for empty and SIGNATURES.ds contexts', () => {
+    const prehash = ml_dsa87.prehash(sha512);
+    const chunks = [
+      new Uint8Array(0),
+      encoder.encode('header-bytes-'),
+      randomBytes(127),
+      randomBytes(128),
+      randomBytes(129),
+      randomBytes(4096),
+      encoder.encode('-tail'),
+    ];
+    const fullMessage = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let off = 0;
+    for (const c of chunks) {
+      fullMessage.set(c, off);
+      off += c.byteLength;
+    }
+
+    const signDefault = dsInitSign(dsSk);
+    for (const c of chunks) dsUpdate(signDefault, c);
+    const sigDefault = dsFinalSign(signDefault, { extraEntropy: false });
+    expect(sigDefault.byteLength).toBe(DS_SIGNATURE_BYTES);
+    expect(sigDefault).toEqual(prehash.sign(fullMessage, dsSk, { extraEntropy: false }));
+    expect(prehash.verify(sigDefault, fullMessage, dsPk)).toBe(true);
+
+    const signDs = dsInitSign(dsSk, { context: dsContext });
+    for (const c of chunks) dsUpdate(signDs, c);
+    const sigDs = dsFinalSign(signDs, { extraEntropy: false });
+    expect(sigDs).toEqual(
+      prehash.sign(fullMessage, dsSk, { context: dsContext, extraEntropy: false }),
+    );
+    expect(prehash.verify(sigDs, fullMessage, dsPk, { context: dsContext })).toBe(true);
+
+    const nobleSig = prehash.sign(fullMessage, dsSk, { context: dsContext });
+    const verifyState = dsInitVerify(dsPk, { context: dsContext });
+    for (let i = 0; i < fullMessage.byteLength; i += 37) {
+      dsUpdate(verifyState, fullMessage.subarray(i, Math.min(i + 37, fullMessage.byteLength)));
+    }
+    expect(dsFinalVerify(verifyState, nobleSig)).toBe(true);
+
+    const signEmpty = dsInitSign(dsSk, { context: dsContext });
+    const sigEmpty = dsFinalSign(signEmpty);
+    const verifyEmpty = dsInitVerify(dsPk, { context: dsContext });
+    expect(dsFinalVerify(verifyEmpty, sigEmpty)).toBe(true);
+    expect(prehash.verify(sigEmpty, new Uint8Array(0), dsPk, { context: dsContext })).toBe(true);
+  });
+
+  test('enforces domain separation (context mismatch fails verification) and isolates caller buffers', () => {
+    const msg = encoder.encode('domain separated payload');
+    const skCopy = dsSk.slice();
+    const pkCopy = dsPk.slice();
+    const ctxCopy = dsContext.slice();
+
+    const signer = dsInitSign(skCopy, { context: ctxCopy });
+    const verifier = dsInitVerify(pkCopy, { context: ctxCopy });
+
+    skCopy.fill(0);
+    pkCopy.fill(0xff);
+    ctxCopy.fill(0xaa);
+
+    dsUpdate(signer, makeSubarray(msg, 5, 9));
+    const sig = dsFinalSign(signer);
+
+    dsUpdate(verifier, makeSubarray(msg, 11, 3));
+    expect(dsFinalVerify(verifier, makeSubarray(sig, 4, 6))).toBe(true);
+
+    for (const wrongCtx of [
+      undefined,
+      new Uint8Array(0),
+      encoder.encode(SIGNATURES.symmetric),
+      encoder.encode(SIGNATURES.asymmetric),
+      flipBit(dsContext, 0),
+      dsContext.subarray(0, dsContext.byteLength - 1),
+    ]) {
+      const v = dsInitVerify(dsPk, wrongCtx ? { context: wrongCtx } : undefined);
+      dsUpdate(v, msg);
+      expect(dsFinalVerify(v, sig)).toBe(false);
+    }
+  });
+
+  test('rejects tampered payloads, tampered signatures, wrong keys, and malformed signature lengths', () => {
+    const payload = encoder.encode('authenticate every byte of this stream');
+    const signer = dsInitSign(dsSk, { context: dsContext });
+    dsUpdate(signer, payload);
+    const sig = dsFinalSign(signer);
+
+    for (const idx of [0, Math.floor(payload.byteLength / 2), payload.byteLength - 1]) {
+      const v = dsInitVerify(dsPk, { context: dsContext });
+      dsUpdate(v, flipBit(payload, idx));
+      expect(dsFinalVerify(v, sig)).toBe(false);
+    }
+
+    for (const idx of [0, Math.floor(sig.byteLength / 2), sig.byteLength - 1]) {
+      const v = dsInitVerify(dsPk, { context: dsContext });
+      dsUpdate(v, payload);
+      expect(dsFinalVerify(v, flipBit(sig, idx))).toBe(false);
+    }
+
+    const vWrongKey = dsInitVerify(otherPk, { context: dsContext });
+    dsUpdate(vWrongKey, payload);
+    expect(dsFinalVerify(vWrongKey, sig)).toBe(false);
+
+    for (const badSig of [
+      new Uint8Array(0),
+      sig.subarray(0, DS_SIGNATURE_BYTES - 1),
+      new Uint8Array(DS_SIGNATURE_BYTES + 1),
+      'not-a-sig' as unknown as Uint8Array,
+    ]) {
+      const v = dsInitVerify(dsPk, { context: dsContext });
+      dsUpdate(v, payload);
+      expect(dsFinalVerify(v, badSig)).toBe(false);
+      expect(v.finalized).toBe(true);
+    }
+  });
+
+  test('wipes secretKey on finalization/dsDestroy, enforces direction, and blocks reuse after finalize', () => {
+    const signer = dsInitSign(dsSk, { context: dsContext });
+    const verifier = dsInitVerify(dsPk, { context: dsContext });
+
+    expect(() => dsFinalSign(verifier as unknown as DsSignState)).toThrow(TypeError);
+    expect(() =>
+      dsFinalVerify(signer as unknown as DsVerifyState, new Uint8Array(DS_SIGNATURE_BYTES)),
+    ).toThrow(TypeError);
+
+    dsUpdate(signer, encoder.encode('once'));
+    const sig = dsFinalSign(signer);
+    expect(signer.finalized).toBe(true);
+    expect(isAllZero(signer.secretKey)).toBe(true);
+    expect(() => dsUpdate(signer, encoder.encode('again'))).toThrow();
+    expect(() => dsFinalSign(signer)).toThrow();
+
+    dsUpdate(verifier, encoder.encode('once'));
+    expect(dsFinalVerify(verifier, sig)).toBe(true);
+    expect(verifier.finalized).toBe(true);
+    expect(() => dsUpdate(verifier, encoder.encode('again'))).toThrow();
+    expect(() => dsFinalVerify(verifier, sig)).toThrow();
+
+    const aborted = dsInitSign(dsSk, { context: dsContext });
+    dsDestroy(aborted);
+    dsDestroy(aborted);
+    expect(aborted.finalized).toBe(true);
+    expect(isAllZero(aborted.secretKey)).toBe(true);
+    expect(() => dsUpdate(aborted, new Uint8Array(1))).toThrow();
+  });
+
+  test('dsStripSignature extracts trailing signature cleanly and Encrypt-then-Sign roundtrips with secretstream', () => {
+    expect(dsStripSignature(new Uint8Array(0))).toBeNull();
+    expect(dsStripSignature(new Uint8Array(DS_SIGNATURE_BYTES - 1))).toBeNull();
+
+    const exact = randomBytes(DS_SIGNATURE_BYTES);
+    const exactStripped = dsStripSignature(exact);
+    expect(exactStripped).not.toBeNull();
+    expect(exactStripped!.payload.byteLength).toBe(0);
+    expect(exactStripped!.signature).toEqual(exact);
+
+    const key = randomBytes(KEY_BYTES);
+    const { state: pushState, header } = ssInitPush(key);
+    const signer = dsInitSign(dsSk, { context: dsContext });
+    dsUpdate(signer, header);
+
+    const plainChunks = [encoder.encode('chunk-A'), encoder.encode('chunk-B')];
+    const ct0 = ssPush(pushState, plainChunks[0], TAG_MESSAGE);
+    const ct1 = ssPush(pushState, plainChunks[1], TAG_FINAL);
+    dsUpdate(signer, ct0);
+    dsUpdate(signer, ct1);
+    const signature = dsFinalSign(signer);
+
+    const wire = new Uint8Array(
+      header.byteLength + ct0.byteLength + ct1.byteLength + signature.byteLength,
+    );
+    let offset = 0;
+    for (const part of [header, ct0, ct1, signature]) {
+      wire.set(part, offset);
+      offset += part.byteLength;
+    }
+
+    const stripped = dsStripSignature(makeSubarray(wire, 3, 5));
+    expect(stripped).not.toBeNull();
+    const verifier = dsInitVerify(dsPk, { context: dsContext });
+    dsUpdate(verifier, stripped!.payload);
+    expect(dsFinalVerify(verifier, stripped!.signature)).toBe(true);
+
+    const strippedHeader = stripped!.payload.subarray(0, HEADER_BYTES);
+    const strippedCt0 = stripped!.payload.subarray(HEADER_BYTES, HEADER_BYTES + ct0.byteLength);
+    const strippedCt1 = stripped!.payload.subarray(HEADER_BYTES + ct0.byteLength);
+
+    const pullState = ssInitPull(strippedHeader, key);
+    expect(ssPull(pullState, strippedCt0)).toEqual({ message: plainChunks[0], tag: TAG_MESSAGE });
+    expect(ssPull(pullState, strippedCt1)).toEqual({ message: plainChunks[1], tag: TAG_FINAL });
   });
 });

@@ -1,5 +1,6 @@
 import {
   ENCRYPTED_FILE_EXTENSION,
+  FILE_DS_BYTES,
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION_BYTES,
   FILE_PREFIX_BYTES,
@@ -10,7 +11,7 @@ export { cn } from 'cn';
 
 const filenameEncoder = new TextEncoder();
 const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
-const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
+const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES + FILE_DS_BYTES;
 
 export function isControlChar(code: number): boolean {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f);

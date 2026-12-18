@@ -1,7 +1,8 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { clean, randomBytes } from '@noble/ciphers/utils.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
-import { sha384 } from '@noble/hashes/sha2.js';
+import { sha384, sha512, type _SHA512 } from '@noble/hashes/sha2.js';
+import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 
 export const KEY_BYTES = 32;
 export const HEADER_BYTES = 16;
@@ -28,6 +29,52 @@ const COUNTER_BYTES = 16;
 const MASK_U64 = 0xffffffffffffffffn;
 const INIT_DOMAIN = encoder.encode('paslaptis-secretstream-init-v1\0');
 const REKEY_DOMAIN = encoder.encode('paslaptis-secretstream-rekey-v1\0');
+
+// ML-DSA-87 (FIPS 204 §5.4 HashML-DSA with SHA-512) constants
+export const DS_PUBLIC_KEY_BYTES = ml_dsa87.lengths.publicKey!;
+export const DS_SECRET_KEY_BYTES = ml_dsa87.lengths.secretKey!;
+export const DS_SIGNATURE_BYTES = ml_dsa87.lengths.signature!;
+export const DS_DIGEST_BYTES = sha512.outputLen;
+export const DS_MAX_CONTEXT_BYTES = 255;
+
+const DS_EXTRA_ENTROPY_BYTES = 32;
+const DS_SK_ETA_OFFSET = 128; // rho (32) + K (32) + tr (64)
+const DS_SK_ETA_BYTES = 1440; // (L=7 + K=8) * 96 bytes for ETA=2
+const EMPTY_DS_CONTEXT = new Uint8Array(0);
+const SHA512_OID: Uint8Array = (() => {
+  if (!sha512.oid) {
+    throw new Error('SHA-512 DER OID is unavailable');
+  }
+  return sha512.oid;
+})();
+
+export type DsDirection = 'sign' | 'verify';
+
+export type DsOptions = {
+  context?: Uint8Array;
+};
+
+export type DsSignFinalOptions = {
+  extraEntropy?: Uint8Array | false;
+};
+
+export type DsSignState = {
+  readonly direction: 'sign';
+  secretKey: Uint8Array;
+  readonly context: Uint8Array;
+  hasher: _SHA512;
+  finalized: boolean;
+};
+
+export type DsVerifyState = {
+  readonly direction: 'verify';
+  publicKey: Uint8Array;
+  readonly context: Uint8Array;
+  hasher: _SHA512;
+  finalized: boolean;
+};
+
+export type DsState = DsSignState | DsVerifyState;
 
 export type StreamOptions = {
   signature?: Uint8Array;
@@ -372,5 +419,216 @@ function assertValidState(state: StreamState, expectedDirection?: StreamDirectio
   }
   if (typeof state.rekeyCount !== 'bigint' || state.rekeyCount < 0n) {
     throw new RangeError('invalid state.rekeyCount');
+  }
+}
+
+// digital signature utils
+
+export function isValidDsSecretKeyEncoding(secretKey: Uint8Array): boolean {
+  if (!(secretKey instanceof Uint8Array) || secretKey.byteLength !== DS_SECRET_KEY_BYTES) {
+    return false;
+  }
+  const end = DS_SK_ETA_OFFSET + DS_SK_ETA_BYTES;
+  for (let o = DS_SK_ETA_OFFSET; o < end; o += 3) {
+    const b0 = secretKey[o];
+    const b1 = secretKey[o + 1];
+    const b2 = secretKey[o + 2];
+    const t0 = b0 & 0x7;
+    const t1 = (b0 >> 3) & 0x7;
+    const t2 = (b0 >> 6) | ((b1 & 0x1) << 2);
+    const t3 = (b1 >> 1) & 0x7;
+    const t4 = (b1 >> 4) & 0x7;
+    const t5 = (b1 >> 7) | ((b2 & 0x3) << 1);
+    const t6 = (b2 >> 2) & 0x7;
+    const t7 = b2 >> 5;
+    if (
+      (t0 | t1 | t2 | t3 | t4 | t5 | t6 | t7) > 4 &&
+      (t0 > 4 || t1 > 4 || t2 > 4 || t3 > 4 || t4 > 4 || t5 > 4 || t6 > 4 || t7 > 4)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function dsInitSign(secretKey: Uint8Array, options?: DsOptions): DsSignState {
+  assertBytes(secretKey, 'secretKey', DS_SECRET_KEY_BYTES);
+  if (!isValidDsSecretKeyEncoding(secretKey)) {
+    throw new RangeError('malformed ML-DSA-87 secretKey');
+  }
+  const context = parseDsContext(options);
+
+  return {
+    direction: 'sign',
+    secretKey: secretKey.slice(),
+    context,
+    hasher: sha512.create(),
+    finalized: false,
+  };
+}
+
+export function dsInitVerify(publicKey: Uint8Array, options?: DsOptions): DsVerifyState {
+  assertBytes(publicKey, 'publicKey', DS_PUBLIC_KEY_BYTES);
+  const context = parseDsContext(options);
+
+  return {
+    direction: 'verify',
+    publicKey: publicKey.slice(),
+    context,
+    hasher: sha512.create(),
+    finalized: false,
+  };
+}
+
+export function dsUpdate(state: DsState, data: Uint8Array): void {
+  assertValidDsState(state);
+  if (state.finalized) {
+    throw new Error('digital signature state is already finalized');
+  }
+  assertBytes(data, 'data');
+  state.hasher.update(data);
+}
+
+export function dsFinalSign(state: DsSignState, options?: DsSignFinalOptions): Uint8Array {
+  assertValidDsState(state, 'sign');
+  if (state.finalized) {
+    throw new Error('digital signature state is already finalized');
+  }
+
+  let extraEntropy: Uint8Array | false | undefined;
+  if (options !== undefined) {
+    if (!options || typeof options !== 'object') {
+      throw new TypeError('options must be an object');
+    }
+    if (options.extraEntropy !== undefined && options.extraEntropy !== false) {
+      assertBytes(options.extraEntropy, 'extraEntropy', DS_EXTRA_ENTROPY_BYTES);
+    }
+    extraEntropy = options.extraEntropy;
+  }
+
+  let digest: Uint8Array | undefined;
+  let formatted: Uint8Array | undefined;
+  try {
+    digest = state.hasher.digest();
+    formatted = buildPrehashMessage(state.context, digest);
+    return ml_dsa87.internal.sign(
+      formatted,
+      state.secretKey,
+      extraEntropy !== undefined ? { extraEntropy, externalMu: false } : { externalMu: false },
+    );
+  } finally {
+    if (digest) clean(digest);
+    if (formatted) clean(formatted);
+    dsDestroy(state);
+  }
+}
+
+export function dsFinalVerify(state: DsVerifyState, signature: Uint8Array): boolean {
+  assertValidDsState(state, 'verify');
+  if (state.finalized) {
+    throw new Error('digital signature state is already finalized');
+  }
+
+  let digest: Uint8Array | undefined;
+  let formatted: Uint8Array | undefined;
+  try {
+    if (!(signature instanceof Uint8Array) || signature.byteLength !== DS_SIGNATURE_BYTES) {
+      return false;
+    }
+    digest = state.hasher.digest();
+    formatted = buildPrehashMessage(state.context, digest);
+    return ml_dsa87.internal.verify(signature, formatted, state.publicKey, { externalMu: false });
+  } finally {
+    if (digest) clean(digest);
+    if (formatted) clean(formatted);
+    dsDestroy(state);
+  }
+}
+
+export function dsDestroy(state: DsState): void {
+  if (!state || typeof state !== 'object') {
+    throw new TypeError('invalid digital signature state');
+  }
+  if (state.direction === 'sign' && state.secretKey instanceof Uint8Array) {
+    clean(state.secretKey);
+  }
+  if (state.hasher && typeof state.hasher.destroy === 'function') {
+    state.hasher.destroy();
+  }
+  state.finalized = true;
+}
+
+export function dsStripSignature(
+  data: Uint8Array,
+): { payload: Uint8Array; signature: Uint8Array } | null {
+  assertBytes(data, 'data');
+  if (data.byteLength < DS_SIGNATURE_BYTES) {
+    return null;
+  }
+  const splitAt = data.byteLength - DS_SIGNATURE_BYTES;
+  return {
+    payload: data.subarray(0, splitAt),
+    signature: data.subarray(splitAt),
+  };
+}
+
+function buildPrehashMessage(context: Uint8Array, digest: Uint8Array): Uint8Array {
+  const formatted = new Uint8Array(
+    2 + context.byteLength + SHA512_OID.byteLength + digest.byteLength,
+  );
+  formatted[0] = 1; // FIPS 204 §5.4 HashML-DSA pre-hash domain separator
+  formatted[1] = context.byteLength;
+  formatted.set(context, 2);
+  formatted.set(SHA512_OID, 2 + context.byteLength);
+  formatted.set(digest, 2 + context.byteLength + SHA512_OID.byteLength);
+  return formatted;
+}
+
+function parseDsContext(options?: DsOptions): Uint8Array {
+  if (options === undefined) {
+    return EMPTY_DS_CONTEXT;
+  }
+  if (!options || typeof options !== 'object') {
+    throw new TypeError('options must be an object');
+  }
+  if (options.context === undefined) {
+    return EMPTY_DS_CONTEXT;
+  }
+  assertBytes(options.context, 'context');
+  if (options.context.byteLength > DS_MAX_CONTEXT_BYTES) {
+    throw new RangeError(`context must be at most ${DS_MAX_CONTEXT_BYTES} bytes`);
+  }
+  return options.context.slice();
+}
+
+function assertValidDsState(state: DsState, expectedDirection?: DsDirection): void {
+  if (!state || typeof state !== 'object') {
+    throw new TypeError('invalid digital signature state');
+  }
+  if (expectedDirection !== undefined && state.direction !== expectedDirection) {
+    throw new TypeError(`expected ${expectedDirection} digital signature state`);
+  }
+  if (state.direction !== 'sign' && state.direction !== 'verify') {
+    throw new TypeError('invalid digital signature direction');
+  }
+  if (state.finalized) {
+    return;
+  }
+  if (state.direction === 'sign') {
+    assertBytes(state.secretKey, 'state.secretKey', DS_SECRET_KEY_BYTES);
+  } else {
+    assertBytes(state.publicKey, 'state.publicKey', DS_PUBLIC_KEY_BYTES);
+  }
+  assertBytes(state.context, 'state.context');
+  if (state.context.byteLength > DS_MAX_CONTEXT_BYTES) {
+    throw new RangeError('invalid state.context');
+  }
+  if (
+    !state.hasher ||
+    typeof state.hasher.update !== 'function' ||
+    typeof state.hasher.digest !== 'function' ||
+    typeof state.hasher.destroy !== 'function'
+  ) {
+    throw new TypeError('invalid state.hasher');
   }
 }
