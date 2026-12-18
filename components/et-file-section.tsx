@@ -14,6 +14,7 @@ import { FileIcon, TrashIcon, RotateCcwIcon, FileSearchCorner, PaperclipIcon } f
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { TRANSFORM_TRANSITION } from '@/lib/constants';
 import { useFileStore } from '@/lib/store';
+import EtFileSectionItem from './et-file-section-item';
 import { Button, buttonVariants } from '@/components/ui/button';
 
 export default function EtFileSection({ handleNext }: { handleNext: () => void }) {
@@ -110,29 +111,7 @@ export default function EtFileSection({ handleNext }: { handleNext: () => void }
                   className="flex h-48 w-full flex-col overflow-x-hidden overflow-y-auto rounded-xl border bg-card text-sm shadow-xs sm:h-64"
                 >
                   <FileInputItem className="flex h-10 items-center gap-2.5 border-t px-3 py-2 outline-none first:border-t-0 focus-visible:bg-muted">
-                    {({ file }) => (
-                      <>
-                        <FileIcon
-                          className="size-4 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1 truncate font-medium">{file.name}</span>
-                        <span
-                          className="shrink-0 text-xs text-muted-foreground tabular-nums"
-                          data-slot="hint"
-                        >
-                          {formatFileSize(file.size)}
-                        </span>
-                        <FileInputItemRemove
-                          className={cn(
-                            buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                            'text-muted-foreground hover:text-destructive',
-                          )}
-                        >
-                          <TrashIcon aria-hidden="true" />
-                        </FileInputItemRemove>
-                      </>
-                    )}
+                    {({ file }) => <EtFileSectionItem file={file} />}
                   </FileInputItem>
                 </FileInputList>
               </motion.div>

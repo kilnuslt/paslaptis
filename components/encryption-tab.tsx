@@ -1,13 +1,12 @@
 'use client';
 
-import { useState } from 'react';
-import { useFileStore } from '@/lib/store';
+import { useEffect, useState } from 'react';
+import { useEncryptionStore, useFileStore } from '@/lib/store';
 import EtDownloadSection from '@/components/et-download-section';
 import EtFileSection from '@/components/et-file-section';
 import EtKeySection from '@/components/et-key-section';
 
 export default function EncryptionTab() {
-  const files = useFileStore((e) => e.files);
   const [step, setStep] = useState(0);
 
   const handleBack = () => {
@@ -17,6 +16,14 @@ export default function EncryptionTab() {
   const handleNext = () => {
     setStep((cur) => cur + 1);
   };
+
+  useEffect(() => {
+    return () => {
+      useFileStore.getState().resetFiles();
+      useEncryptionStore.getState().resetEncryption();
+      setStep(0);
+    };
+  }, []);
 
   return (
     <div className="flex flex-col gap-md">
