@@ -9,8 +9,8 @@ import {
 import { cn } from 'cn';
 import { AlertCircleIcon, EyeIcon, EyeOffIcon, LoaderCircleIcon } from 'lucide-react';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
+import MainNavigationButtons from './main-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
-import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroupAddon } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
@@ -85,16 +85,18 @@ export default function DtKeySectionPassword({
             </Tooltip>
           </InputGroupAddon>
         </PasswordInput>
-        {hasCredentialError ? (
-          <FieldError>
-            {status.message}
-            {status.fileName ? ` (${status.fileName})` : ''}
-          </FieldError>
-        ) : (
-          <FieldDescription className="text-sm">
-            Enter the password used to encrypt {fileCount === 1 ? 'this file' : 'these files'}.
-          </FieldDescription>
-        )}
+        <div className="min-h-7">
+          {hasCredentialError ? (
+            <FieldError>
+              {status.message}
+              {status.fileName ? ` (${status.fileName})` : ''}
+            </FieldError>
+          ) : (
+            <FieldDescription className="text-sm">
+              Enter the password used to encrypt {fileCount === 1 ? 'this file' : 'these files'}.
+            </FieldDescription>
+          )}
+        </div>
       </Field>
 
       {hasFileError ? (
@@ -113,25 +115,22 @@ export default function DtKeySectionPassword({
         </Alert>
       ) : null}
 
-      <div className="flex gap-xs">
-        <Button type="button" onClick={handleBack} variant="ghost" disabled={isTesting}>
-          Back
-        </Button>
-        <Button
-          type="submit"
-          className="grow"
-          disabled={!password || isTesting}
-          aria-busy={isTesting}
-          variant="secondary"
-        >
-          {isTesting ? <LoaderCircleIcon className="animate-spin" aria-hidden="true" /> : null}
-          {isTesting
-            ? status.totalFiles > 1
-              ? `Testing password ${status.fileIndex + 1}/${status.totalFiles}…`
-              : 'Testing password…'
-            : 'Next'}
-        </Button>
-      </div>
+      <MainNavigationButtons
+        back={handleBack}
+        disabled={!password || isTesting}
+        backDisabled={isTesting}
+        busy={isTesting}
+        nextLabel={
+          <>
+            {isTesting ? <LoaderCircleIcon className="animate-spin" aria-hidden="true" /> : null}
+            {isTesting
+              ? status.totalFiles > 1
+                ? `Testing password ${status.fileIndex + 1}/${status.totalFiles}…`
+                : 'Testing password…'
+              : 'Next'}
+          </>
+        }
+      />
     </>
   );
 }

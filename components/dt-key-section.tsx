@@ -1,6 +1,5 @@
 'use client';
 
-import { Dispatch, SetStateAction } from 'react';
 import { useTestDecryptionFlow } from '@/lib/hooks/use-decryption-flow';
 import { useDecryptionStore } from '@/lib/store';
 import DtKeySectionPassword from './dt-key-section-password';
@@ -9,13 +8,13 @@ import { FieldGroup } from '@/components/ui/field';
 
 export default function DtKeySection({
   handleBack,
-  setStep,
+  handleNext,
 }: {
   handleBack: () => void;
-  setStep: Dispatch<SetStateAction<number>>;
+  handleNext: () => void;
 }) {
   const fileKind = useDecryptionStore((s) => s.fileKind);
-  const { status, startTest, clearError } = useTestDecryptionFlow(() => setStep(2));
+  const { status, startTest, clearError } = useTestDecryptionFlow(handleNext);
 
   return (
     <form

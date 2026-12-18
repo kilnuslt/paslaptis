@@ -11,10 +11,10 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 
 export default function DtDownloadSection({
-  onBack,
+  handleBack,
   setStep,
 }: {
-  onBack: () => void;
+  handleBack: () => void;
   setStep: Dispatch<SetStateAction<number>>;
 }) {
   const files = useDecryptionFileStore((s) => s.files);
@@ -39,7 +39,7 @@ export default function DtDownloadSection({
       ) : null}
 
       <div className="flex gap-xs">
-        <Button type="button" variant="ghost" disabled={isDecrypting} onClick={onBack}>
+        <Button type="button" variant="ghost" disabled={isDecrypting} onClick={handleBack}>
           Back
         </Button>
         <Button

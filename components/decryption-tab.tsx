@@ -14,6 +14,10 @@ export default function DecryptionTab() {
     setStep((cur) => Math.max(0, cur - 1));
   };
 
+  const handleNext = () => {
+    setStep((cur) => cur + 1);
+  };
+
   return (
     <div className="flex flex-col gap-md">
       <h2 className="text-2xl leading-none font-medium">
@@ -25,9 +29,9 @@ export default function DecryptionTab() {
               : 'Enter password'
             : 'Review'}
       </h2>
-      {step === 0 ? <DtFileSection onNext={() => setStep(1)} /> : null}
-      {step === 1 ? <DtKeySection handleBack={handleBack} setStep={setStep} /> : null}
-      {step === 2 ? <DtDownloadSection onBack={handleBack} setStep={setStep} /> : null}
+      {step === 0 && <DtFileSection handleNext={handleNext} />}
+      {step === 1 && <DtKeySection handleBack={handleBack} handleNext={handleNext} />}
+      {step >= 2 && <DtDownloadSection handleBack={handleBack} setStep={setStep} />}
     </div>
   );
 }

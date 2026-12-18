@@ -5,7 +5,6 @@ import { useFileStore } from '@/lib/store';
 import EtDownloadSection from '@/components/et-download-section';
 import EtFileSection from '@/components/et-file-section';
 import EtKeySection from '@/components/et-key-section';
-import { Button } from '@/components/ui/button';
 
 export default function EncryptionTab() {
   const files = useFileStore((e) => e.files);
@@ -24,22 +23,9 @@ export default function EncryptionTab() {
       <h2 className="text-2xl leading-none font-medium">
         {step === 0 ? 'Choose files' : step === 1 ? 'Choose encryption' : 'Review'}
       </h2>
-      {step === 0 ? (
-        <div>
-          <EtFileSection />
-          <Button
-            type="button"
-            className="mt-md w-full"
-            variant="secondary"
-            onClick={handleNext}
-            disabled={!files.length}
-          >
-            Next
-          </Button>
-        </div>
-      ) : null}
-      {step === 1 ? <EtKeySection handleBack={handleBack} handleNext={handleNext} /> : null}
-      {step >= 2 ? <EtDownloadSection handleBack={handleBack} setStep={setStep} /> : null}
+      {step === 0 && <EtFileSection handleNext={handleNext} />}
+      {step === 1 && <EtKeySection handleBack={handleBack} handleNext={handleNext} />}
+      {step >= 2 && <EtDownloadSection handleBack={handleBack} setStep={setStep} />}
     </div>
   );
 }

@@ -86,7 +86,6 @@ export default function EtKeySectionPublic({
             aria-invalid={hasError}
             autoComplete="off"
             spellCheck={false}
-            className="font-mono"
             onValueChange={(value) => {
               setKeyFileError(null);
               setPublicKey(value);

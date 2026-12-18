@@ -12,8 +12,8 @@ import {
 } from 'lucide-react';
 import { validateSecretKey } from '@/lib/crypto';
 import { useDecryptionStore } from '@/lib/store';
+import MainNavigationButtons from './main-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
-import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
@@ -77,7 +77,7 @@ export default function DtKeySectionPrivate({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-md">
       <Field data-invalid={hasError || undefined}>
         <FieldLabel htmlFor="dec-private-key-input">Your private key</FieldLabel>
         <input
@@ -100,7 +100,6 @@ export default function DtKeySectionPrivate({
             aria-invalid={hasError}
             autoComplete="off"
             spellCheck={false}
-            className="font-mono"
             onValueChange={(value) => {
               setKeyFileError(null);
               onClearError();
@@ -155,27 +154,29 @@ export default function DtKeySectionPrivate({
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
-        {keyFileError ? (
-          <FieldError>{keyFileError}</FieldError>
-        ) : hasCredentialError ? (
-          <FieldError>
-            {status.message}
-            {status.fileName ? ` (${status.fileName})` : ''}
-          </FieldError>
-        ) : !hasSecretKey ? (
-          <FieldDescription className="h-5">
-            Enter the private key matching the public key used to encrypt these files.
-          </FieldDescription>
-        ) : isSecretKeyValid ? (
-          <FieldDescription className="flex h-5 items-center gap-1.5 text-success">
-            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            Valid MLKEM1024-P384 private key
-          </FieldDescription>
-        ) : (
-          <FieldError className="flex items-center gap-1.5">
-            Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.
-          </FieldError>
-        )}
+        <div className="min-h-7">
+          {keyFileError ? (
+            <FieldError>{keyFileError}</FieldError>
+          ) : hasCredentialError ? (
+            <FieldError>
+              {status.message}
+              {status.fileName ? ` (${status.fileName})` : ''}
+            </FieldError>
+          ) : !hasSecretKey ? (
+            <FieldDescription className="flex">
+              Enter the private key matching the public key used to encrypt these files.
+            </FieldDescription>
+          ) : isSecretKeyValid ? (
+            <FieldDescription className="flex items-center gap-1.5 text-success">
+              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              Valid MLKEM1024-P384 private key
+            </FieldDescription>
+          ) : (
+            <FieldError className="flex items-center gap-1.5">
+              Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.
+            </FieldError>
+          )}
+        </div>
       </Field>
 
       {hasFileError ? (
@@ -194,25 +195,22 @@ export default function DtKeySectionPrivate({
         </Alert>
       ) : null}
 
-      <div className="flex gap-xs">
-        <Button type="button" onClick={handleBack} variant="ghost" disabled={isTesting}>
-          Back
-        </Button>
-        <Button
-          type="submit"
-          className="grow"
-          disabled={!isSecretKeyValid || isTesting}
-          aria-busy={isTesting}
-          variant="secondary"
-        >
-          {isTesting ? <LoaderCircleIcon className="animate-spin" aria-hidden="true" /> : null}
-          {isTesting
-            ? status.totalFiles > 1
-              ? `Testing key ${status.fileIndex + 1}/${status.totalFiles}…`
-              : 'Testing key…'
-            : 'Next'}
-        </Button>
-      </div>
+      <MainNavigationButtons
+        back={handleBack}
+        disabled={!isSecretKeyValid || isTesting}
+        backDisabled={isTesting}
+        busy={isTesting}
+        nextLabel={
+          <>
+            {isTesting ? <LoaderCircleIcon className="animate-spin" aria-hidden="true" /> : null}
+            {isTesting
+              ? status.totalFiles > 1
+                ? `Testing key ${status.fileIndex + 1}/${status.totalFiles}…`
+                : 'Testing key…'
+              : 'Next'}
+          </>
+        }
+      />
     </div>
   );
 }

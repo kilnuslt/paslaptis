@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowDownAZ, MoveDownIcon, MoveUpIcon } from 'lucide-react';
+import { MoveDownIcon, MoveUpIcon } from 'lucide-react';
 import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -28,9 +28,8 @@ export default function Home() {
 
   return (
     <div>
-      <div className="mb-xl flex flex-col items-center gap-3">
-        <h1 className="text-3xl font-semibold">paslaptis</h1>
-        <h2>File encryption</h2>
+      <div className="mb-10 flex flex-col items-center gap-3 text-center text-balance text-muted-foreground">
+        <h1>Fast and secure post-quantum file encryption</h1>
       </div>
       <Tabs defaultValue="encrypt" className="gap-lg">
         <TabsList className="w-full">

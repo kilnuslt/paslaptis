@@ -26,9 +26,9 @@ import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 
-export default function DtFileSection({ onNext }: { onNext: () => void }) {
+export default function DtFileSection({ handleNext }: { handleNext: () => void }) {
   const { files, setFiles, resetFiles, controller } = useDecryptionFileStore();
-  const { status, startCheck, cancelCheck } = useCheckFilesFlow(onNext);
+  const { status, startCheck, cancelCheck } = useCheckFilesFlow(handleNext);
 
   const hasFiles = files.length > 0;
   const isChecking = status.phase === 'checking';
@@ -63,33 +63,36 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
               target="document"
               data-variant="overlay"
               className={cn(
-                'group/dropzone flex h-64 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-border bg-background p-6 text-center transition-colors',
-                'hover:border-foreground/45 hover:bg-muted/70',
+                'group/dropzone flex h-48 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-border bg-background p-6 text-center transition-colors sm:h-64',
+                'hover:bg-accent/70',
                 'focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40',
-                'data-[dragging]:border-foreground data-[dragging]:bg-accent',
+                'data-dragging:border-foreground data-[dragging]:bg-accent',
                 'data-[drag-reject]:border-destructive data-[drag-reject]:bg-destructive/5',
                 'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
               )}
             >
-              <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
-              <p
-                className="text-lg font-medium group-data-[drag-reject]/dropzone:text-destructive"
-                data-slot="hint"
-              >
-                Add files
-              </p>
-              <p className="w-50 text-sm text-balance text-muted-foreground">
-                Drag files, click browse, or paste from clipboard
-              </p>
-              <div className="mt-xs flex gap-xs">
-                <FileInputTrigger className={cn(buttonVariants({ size: 'sm' }))}>
+              <div className="flex flex-col items-center gap-xs">
+                <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
+                <div>
+                  <p
+                    className="text-base font-medium group-data-[drag-reject]/dropzone:text-destructive"
+                    data-slot="hint"
+                  >
+                    Drop, browse, or paste a file
+                  </p>
+                  <p className="w-50 text-sm text-balance text-muted-foreground">
+                    Files never leave your device
+                  </p>
+                </div>
+              </div>
+              <div className="mt-md flex gap-xs">
+                <FileInputTrigger className={cn(buttonVariants({}))}>
                   <FileSearchCorner aria-hidden="true" />
                   Browse Files
                 </FileInputTrigger>
-                {hasFiles ? (
+                {hasFiles && (
                   <Button
                     type="button"
-                    size="sm"
                     variant="destructive"
                     disabled={isChecking}
                     onClick={() => {
@@ -101,13 +104,12 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
                     <RotateCcwIcon aria-hidden="true" />
                     Reset
                   </Button>
-                ) : null}
+                )}
               </div>
-              <p className="text-xs text-muted-foreground">Your files never leave your device</p>
             </FileInputDropzone>
           </motion.div>
           <AnimatePresence initial={false}>
-            {hasFiles ? (
+            {hasFiles && (
               <motion.div
                 key="file-list"
                 className="mt-(--list-mt) h-(--list-height) w-full min-w-0 overflow-clip sm:mt-0 sm:h-auto sm:w-auto sm:flex-1 sm:overflow-y-visible sm:ps-(--list-ps)"
@@ -121,7 +123,7 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
                   opacity: 1,
                   '--list-ps': '0.75rem',
                   '--list-mt': '1.5rem',
-                  '--list-height': '16rem',
+                  '--list-height': '12rem',
                 }}
                 exit={{
                   opacity: 0,
@@ -133,7 +135,7 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
               >
                 <FileInputList
                   aria-label="Files"
-                  className="flex h-64 w-full flex-col overflow-x-hidden overflow-y-auto rounded-xl border bg-card text-sm shadow-xs"
+                  className="flex h-48 w-full flex-col overflow-x-hidden overflow-y-auto rounded-xl border bg-card text-sm shadow-xs sm:h-64"
                 >
                   <FileInputItem className="flex h-10 items-center gap-2.5 border-t px-3 py-2 outline-none first:border-t-0 focus-visible:bg-muted">
                     {({ file }) => (
@@ -162,7 +164,7 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
                   </FileInputItem>
                 </FileInputList>
               </motion.div>
-            ) : null}
+            )}
           </AnimatePresence>
         </FileInput>
       </MotionConfig>
@@ -180,7 +182,7 @@ export default function DtFileSection({ onNext }: { onNext: () => void }) {
           ? status.totalFiles > 1
             ? `Checking ${status.fileIndex + 1}/${status.totalFiles}…`
             : 'Checking file…'
-          : 'Next'}
+          : 'Start decryption'}
       </Button>
       <MotionConfig reducedMotion="user">
         <AnimatePresence initial={false}>

@@ -1,4 +1,4 @@
-import { Geist_Mono, Manrope } from 'next/font/google';
+import { Geist_Mono, Manrope, Montserrat_Alternates } from 'next/font/google';
 import './globals.css';
 import Script from 'next/script';
 import { ThemeProvider } from '@teispace/next-themes';
@@ -8,7 +8,13 @@ import Header from '@/components/header';
 
 import type { Metadata } from 'next';
 
-const plusJakarta = Manrope({ variable: '--font-manrope-sans', subsets: ['latin-ext'] });
+const montserratAlternates = Montserrat_Alternates({
+  variable: '--font-ma-sans',
+  weight: '500',
+  subsets: ['latin'],
+});
+
+const manrope = Manrope({ variable: '--font-manrope-sans', subsets: ['latin-ext'] });
 
 const geistMono = Geist_Mono({
   variable: '--font-geist-mono',
@@ -16,15 +22,22 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'paslaptis | Secure file encryption',
-  description: 'Encrypt, decrypt, and share files locally.',
+  title: 'paslaptis',
+  description: 'Fast and secure post-quantum file encryption',
 };
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
   return (
     <html
       lang="en"
-      className={cn('h-full', 'antialiased', geistMono.variable, plusJakarta.variable, 'font-sans')}
+      className={cn(
+        'h-full',
+        'antialiased',
+        geistMono.variable,
+        manrope.variable,
+        montserratAlternates.variable,
+        'font-sans',
+      )}
       suppressHydrationWarning
     >
       <head>
