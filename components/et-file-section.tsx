@@ -51,29 +51,32 @@ export default function EtFileSection() {
               'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
             )}
           >
-            <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
-            <p
-              className="text-lg font-medium group-data-[drag-reject]/dropzone:text-destructive"
-              data-slot="hint"
-            >
-              Add files
-            </p>
-            <p className="w-50 text-sm text-balance text-muted-foreground">
-              Drag files, click browse, or paste from clibboard
-            </p>
-            <div className="mt-xs flex gap-xs">
-              <FileInputTrigger className={cn(buttonVariants({ size: 'sm' }))}>
+            <div className="flex flex-col items-center gap-xs">
+              <PaperclipIcon className="size-8 text-muted-foreground" aria-hidden="true" />
+              <div>
+                <p
+                  className="text-base font-medium group-data-[drag-reject]/dropzone:text-destructive"
+                  data-slot="hint"
+                >
+                  Drop, browse, or paste a file
+                </p>
+                <p className="w-50 text-sm text-balance text-muted-foreground">
+                  Files never leave your device
+                </p>
+              </div>
+            </div>
+            <div className="mt-md flex gap-xs">
+              <FileInputTrigger className={cn(buttonVariants({}))}>
                 <FileSearchCorner aria-hidden="true" />
                 Browse Files
               </FileInputTrigger>
               {hasFiles && (
-                <Button size="sm" variant="destructive" onClick={() => resetFiles()}>
+                <Button variant="destructive" onClick={() => resetFiles()}>
                   <RotateCcwIcon aria-hidden="true" />
                   Reset
                 </Button>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">Your files never leave your device</p>
           </FileInputDropzone>
         </motion.div>
         <AnimatePresence initial={false}>

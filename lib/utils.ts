@@ -1,8 +1,16 @@
-import { ENCRYPTED_FILE_EXTENSION, FILE_EXTENSION_BYTES } from './constants';
+import {
+  ENCRYPTED_FILE_EXTENSION,
+  FILE_EXTENSION_BYTES,
+  FILE_FORMAT_VERSION_BYTES,
+  FILE_PREFIX_BYTES,
+  SIGNATURE_BYTES,
+} from './constants';
 
 export { cn } from 'cn';
 
 const filenameEncoder = new TextEncoder();
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const FILE_EXTENSION_START = SIGNATURE_BYTES + FILE_FORMAT_VERSION_BYTES;
 
 export function isControlChar(code: number): boolean {
   return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
@@ -58,6 +66,36 @@ export function splitFilename(raw: unknown): { stem: string; extension: string }
 export function toEncryptedFilename(raw: unknown): string {
   const { stem } = splitFilename(raw);
   return `${stem}${ENCRYPTED_FILE_EXTENSION}`;
+}
+
+export function extractExtensionFromPrefix(prefix: Uint8Array): string {
+  if (prefix.byteLength < FILE_PREFIX_BYTES) return '';
+  const slot = prefix.subarray(FILE_EXTENSION_START, FILE_PREFIX_BYTES);
+  const nullIndex = slot.indexOf(0);
+  if (nullIndex !== -1) {
+    for (let i = nullIndex + 1; i < slot.byteLength; i++) {
+      if (slot[i] !== 0) return '';
+    }
+  }
+  const raw = nullIndex === -1 ? slot : slot.subarray(0, nullIndex);
+  if (raw.byteLength === 0) return '';
+
+  try {
+    const decoded = strictUtf8Decoder.decode(raw);
+    return isValidExtension(decoded) ? decoded : '';
+  } catch {
+    return '';
+  }
+}
+
+export function toDecryptedFilename(raw: unknown, extension = ''): string {
+  const safeName = sanitizeFilename(raw);
+  const stripped = safeName.toLowerCase().endsWith(ENCRYPTED_FILE_EXTENSION)
+    ? safeName.slice(0, -ENCRYPTED_FILE_EXTENSION.length)
+    : safeName;
+  const stem =
+    !stripped || !stripped.trim() || stripped === '.' || stripped === '..' ? 'download' : stripped;
+  return extension ? `${stem}.${extension}` : stem;
 }
 
 export function after(ms: number, work: () => void | Promise<void>): Promise<void> {

@@ -15,6 +15,7 @@ import {
   loadPasswordEvaluator,
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
+import MainNavigationButtons from './main-navigation-buttons';
 import { Button } from './ui/button';
 import { Field, FieldDescription, FieldLabel } from './ui/field';
 import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
@@ -23,10 +24,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 const MIN_PASSWORD_LENGTH = 12;
 
 export default function EtKeySectionPassword({
-  setStep,
+  handleNext,
   handleBack,
 }: {
-  setStep: Dispatch<SetStateAction<number>>;
+  handleNext: () => void;
   handleBack: () => void;
 }) {
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
@@ -109,8 +110,8 @@ export default function EtKeySectionPassword({
             />
           </InputGroupAddon>
         </PasswordInput>
-        {password ? (
-          <div className="flex h-7 flex-col gap-1.5">
+        <div className="min-h-7">
+          {password ? (
             <Meter
               value={zxcvbnResult ? score : 0}
               min={0}
@@ -155,33 +156,15 @@ export default function EtKeySectionPassword({
                 />
               </MeterTrack>
             </Meter>
-            {/*<p className="text-xs text-muted-foreground">
-              Estimated offline crack time:{' '}
-              <strong className="text-foreground">
-                {crackTime === 'centuries' ? <InfinityIcon className="inline size-4" /> : crackTime}
-              </strong>
-            </p>*/}
-          </div>
-        ) : (
-          <FieldDescription className="h-7 text-sm">
-            Choose a strong password of at least {MIN_PASSWORD_LENGTH} characters, or generate one.
-          </FieldDescription>
-        )}
+          ) : (
+            <FieldDescription className="text-sm">
+              Choose a strong password of at least {MIN_PASSWORD_LENGTH} characters, or generate
+              one.
+            </FieldDescription>
+          )}
+        </div>
       </Field>
-      <div className="flex gap-xs">
-        <Button type="button" onClick={handleBack} variant="ghost">
-          Back
-        </Button>
-        <Button
-          type="submit"
-          className="grow"
-          disabled={password.length < 12}
-          variant="secondary"
-          onClick={() => setStep(2)}
-        >
-          Next
-        </Button>
-      </div>
+      <MainNavigationButtons back={handleBack} next={handleNext} disabled={password.length < 12} />
     </>
   );
 }

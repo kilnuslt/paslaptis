@@ -1,0 +1,724 @@
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  ASYMMETRIC_FILE_HEADER_BYTES,
+  CHUNK_SIZE,
+  FILE_PREFIX_BYTES,
+  STREAM_ABYTES,
+  SYMMETRIC_FILE_HEADER_BYTES,
+} from '../constants';
+import { validateSecretKey } from '../crypto';
+import { useDecryptionFileStore, useDecryptionStore } from '../store';
+import { getActiveServiceWorker, postWorkerCommand } from '../sw-client';
+import { extractExtensionFromPrefix, toDecryptedFilename } from '../utils';
+
+import type {
+  CheckFilesStatus,
+  DecryptionDownloadStatus,
+  TestDecryptionStatus,
+} from '@/types/sw-client.types';
+import type { FileKind, SwCommand, SwReply } from '@/types/sw.types';
+
+const NEXT_FILE_DELAY_MS = 500;
+const WORKER_PING_MS = 15_000;
+const CIPHER_CHUNK_SPAN = CHUNK_SIZE + STREAM_ABYTES;
+
+function headerBytesFor(kind: FileKind): number {
+  return kind === 'symmetric' ? SYMMETRIC_FILE_HEADER_BYTES : ASYMMETRIC_FILE_HEADER_BYTES;
+}
+
+function replyOf(event: MessageEvent): SwReply | undefined {
+  const data: unknown = event.data;
+  if (typeof data !== 'object' || data === null || !('reply' in data)) return undefined;
+  return typeof data.reply === 'string' ? (data.reply as SwReply) : undefined;
+}
+
+function sourceOf(event: MessageEvent): ServiceWorker | null {
+  return typeof ServiceWorker !== 'undefined' && event.source instanceof ServiceWorker
+    ? event.source
+    : null;
+}
+
+function useWorkerKeepAlive(active: boolean) {
+  useEffect(() => {
+    if (!active || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return;
+    }
+
+    const pingInterval = setInterval(() => {
+      void navigator.serviceWorker.ready.then((registration) => {
+        registration.active?.postMessage({ cmd: 'PING' } satisfies SwCommand);
+      });
+    }, WORKER_PING_MS);
+
+    return () => clearInterval(pingInterval);
+  }, [active]);
+}
+
+interface CheckFilesRun {
+  id: number;
+  files: File[];
+  fileIndex: number;
+  detectedKind: FileKind | null;
+  decryptedNames: string[];
+  pendingName: string;
+  cancelled: boolean;
+}
+
+export function useCheckFilesFlow(onSuccess: () => void) {
+  const [status, setStatus] = useState<CheckFilesStatus>({ phase: 'idle' });
+  const runRef = useRef<CheckFilesRun | null>(null);
+  const runIdRef = useRef(0);
+
+  function cancelCheck() {
+    if (runRef.current) {
+      runRef.current.cancelled = true;
+      runRef.current = null;
+    }
+    setStatus({ phase: 'idle' });
+  }
+
+  function abortCheck(message: string, fileName?: string) {
+    if (runRef.current) {
+      runRef.current.cancelled = true;
+      runRef.current = null;
+    }
+    setStatus({ phase: 'error', message, fileName });
+  }
+
+  async function checkCurrentFile(run: CheckFilesRun, source: ServiceWorker | null = null) {
+    const file = run.files[run.fileIndex];
+    if (!file || run.cancelled || runRef.current?.id !== run.id) return;
+
+    setStatus({
+      phase: 'checking',
+      fileIndex: run.fileIndex,
+      totalFiles: run.files.length,
+      fileName: file.name,
+    });
+
+    try {
+      const worker = source ?? (await getActiveServiceWorker());
+      const prefix = await file.slice(0, FILE_PREFIX_BYTES).arrayBuffer();
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+
+      const extension = extractExtensionFromPrefix(new Uint8Array(prefix));
+      run.pendingName = toDecryptedFilename(file.name, extension);
+
+      postWorkerCommand(worker, { cmd: 'CHECK_FILE', prefix }, [prefix]);
+    } catch (error) {
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+      const message = error instanceof Error ? error.message : 'Failed to inspect file.';
+      abortCheck(message, run.files.length > 1 ? file.name : undefined);
+    }
+  }
+
+  const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
+    const run = runRef.current;
+    if (!run || run.cancelled) return;
+
+    const reply = replyOf(event);
+    if (!reply) return;
+
+    const currentFile = run.files[run.fileIndex];
+    const currentFileName = run.files.length > 1 ? currentFile?.name : undefined;
+
+    switch (reply) {
+      case 'SYMMETRIC_FILE':
+      case 'ASYMMETRIC_FILE': {
+        const kind: FileKind = reply === 'SYMMETRIC_FILE' ? 'symmetric' : 'asymmetric';
+        const minSize = headerBytesFor(kind) + STREAM_ABYTES;
+        if (!currentFile || currentFile.size < minSize) {
+          abortCheck('This file is not encrypted or is corrupted.', currentFileName);
+          return;
+        }
+
+        if (run.detectedKind && run.detectedKind !== kind) {
+          abortCheck('Files encrypted with different methods cannot be decrypted together.');
+          return;
+        }
+
+        run.detectedKind = kind;
+        run.decryptedNames.push(run.pendingName);
+
+        const nextIndex = run.fileIndex + 1;
+        if (nextIndex < run.files.length) {
+          run.fileIndex = nextIndex;
+          void checkCurrentFile(run, sourceOf(event));
+          return;
+        }
+
+        runRef.current = null;
+        useDecryptionStore.getState().setFileKind(kind);
+        useDecryptionStore.getState().setDecryptedNames(run.decryptedNames);
+        setStatus({ phase: 'idle' });
+        onSuccess();
+        break;
+      }
+      case 'INVALID_FILE':
+        abortCheck('This file is not encrypted or is corrupted.', currentFileName);
+        break;
+      case 'UNSUPPORTED_FILE_VERSION':
+        abortCheck('This file was encrypted with an unsupported version.', currentFileName);
+        break;
+      default:
+        break;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleMessage = (event: Event) => {
+      onWorkerMessage(event as MessageEvent);
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+      if (runRef.current) {
+        runRef.current.cancelled = true;
+        runRef.current = null;
+      }
+    };
+  }, []);
+
+  function startCheck() {
+    if (runRef.current && !runRef.current.cancelled) return;
+
+    const currentFiles = useDecryptionFileStore.getState().files;
+    if (currentFiles.length === 0) {
+      setStatus({ phase: 'error', message: 'No files selected for decryption.' });
+      return;
+    }
+
+    runIdRef.current += 1;
+    const run: CheckFilesRun = {
+      id: runIdRef.current,
+      files: [...currentFiles],
+      fileIndex: 0,
+      detectedKind: null,
+      decryptedNames: [],
+      pendingName: '',
+      cancelled: false,
+    };
+    runRef.current = run;
+    void checkCurrentFile(run);
+  }
+
+  return {
+    status,
+    startCheck,
+    cancelCheck,
+  };
+}
+
+interface TestDecryptionRun {
+  id: number;
+  files: File[];
+  fileKind: FileKind;
+  password: string;
+  secretKey: string;
+  fileIndex: number;
+  cancelled: boolean;
+}
+
+export function useTestDecryptionFlow(onSuccess: () => void) {
+  const [status, setStatus] = useState<TestDecryptionStatus>({ phase: 'idle' });
+  const runRef = useRef<TestDecryptionRun | null>(null);
+  const runIdRef = useRef(0);
+
+  useWorkerKeepAlive(status.phase === 'testing');
+
+  function clearError() {
+    setStatus((current) => (current.phase === 'error' ? { phase: 'idle' } : current));
+  }
+
+  function abortTest(message: string, kind: 'credential' | 'file', fileName?: string) {
+    if (runRef.current) {
+      runRef.current.cancelled = true;
+      runRef.current = null;
+    }
+    setStatus({ phase: 'error', message, kind, fileName });
+  }
+
+  async function testCurrentFile(run: TestDecryptionRun, source: ServiceWorker | null = null) {
+    const file = run.files[run.fileIndex];
+    if (!file || run.cancelled || runRef.current?.id !== run.id) return;
+
+    setStatus({
+      phase: 'testing',
+      fileIndex: run.fileIndex,
+      totalFiles: run.files.length,
+      fileName: file.name,
+    });
+
+    try {
+      const worker = source ?? (await getActiveServiceWorker());
+      const headerSize = headerBytesFor(run.fileKind);
+      const [fileHeader, chunk] = await Promise.all([
+        file.slice(0, headerSize).arrayBuffer(),
+        file.slice(headerSize, headerSize + CIPHER_CHUNK_SPAN).arrayBuffer(),
+      ]);
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+
+      const last = headerSize + CIPHER_CHUNK_SPAN >= file.size;
+
+      if (run.fileKind === 'asymmetric') {
+        postWorkerCommand(
+          worker,
+          {
+            cmd: 'TEST_ASYMMETRIC_DECRYPTION',
+            secretKey: run.secretKey,
+            fileHeader,
+            chunk,
+            last,
+          },
+          [fileHeader, chunk],
+        );
+        return;
+      }
+
+      postWorkerCommand(
+        worker,
+        {
+          cmd: 'TEST_SYMMETRIC_DECRYPTION',
+          password: run.password,
+          fileHeader,
+          chunk,
+          last,
+        },
+        [fileHeader, chunk],
+      );
+    } catch (error) {
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+      const message = error instanceof Error ? error.message : 'Failed to verify decryption key.';
+      abortTest(message, 'file', run.files.length > 1 ? file.name : undefined);
+    }
+  }
+
+  const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
+    const run = runRef.current;
+    if (!run || run.cancelled) return;
+
+    const reply = replyOf(event);
+    if (!reply) return;
+
+    const currentFile = run.files[run.fileIndex];
+    const currentFileName = run.files.length > 1 ? currentFile?.name : undefined;
+
+    switch (reply) {
+      case 'DECRYPTION_TEST_PASSED': {
+        const nextIndex = run.fileIndex + 1;
+        if (nextIndex < run.files.length) {
+          run.fileIndex = nextIndex;
+          void testCurrentFile(run, sourceOf(event));
+          return;
+        }
+        runRef.current = null;
+        setStatus({ phase: 'idle' });
+        onSuccess();
+        break;
+      }
+      case 'INVALID_PASSWORD':
+        abortTest('The decryption password is invalid.', 'credential');
+        break;
+      case 'WRONG_PASSWORD':
+        abortTest('Wrong password.', 'credential', currentFileName);
+        break;
+      case 'INVALID_SECRET_KEY':
+        abortTest('Your private key is invalid.', 'credential');
+        break;
+      case 'WRONG_SECRET_KEY':
+        abortTest('Wrong private key.', 'credential', currentFileName);
+        break;
+      case 'INVALID_FILE':
+        abortTest('This file is not encrypted or is corrupted.', 'file', currentFileName);
+        break;
+      default:
+        break;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleMessage = (event: Event) => {
+      onWorkerMessage(event as MessageEvent);
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+      if (runRef.current) {
+        runRef.current.cancelled = true;
+        runRef.current = null;
+      }
+    };
+  }, []);
+
+  function startTest() {
+    if (runRef.current && !runRef.current.cancelled) return;
+
+    const currentFiles = useDecryptionFileStore.getState().files;
+    const { fileKind, password, secretKey } = useDecryptionStore.getState();
+
+    if (currentFiles.length === 0 || !fileKind) {
+      setStatus({
+        phase: 'error',
+        message: 'No files selected for decryption.',
+        kind: 'file',
+      });
+      return;
+    }
+
+    if (fileKind === 'symmetric' && !password) {
+      setStatus({
+        phase: 'error',
+        message: 'Enter a password before continuing.',
+        kind: 'credential',
+      });
+      return;
+    }
+
+    const trimmedSecretKey = secretKey.trim();
+    if (fileKind === 'asymmetric') {
+      const parsed = validateSecretKey(trimmedSecretKey);
+      if (!parsed) {
+        setStatus({
+          phase: 'error',
+          message:
+            'Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .private file.',
+          kind: 'credential',
+        });
+        return;
+      }
+      parsed.fill(0);
+    }
+
+    runIdRef.current += 1;
+    const run: TestDecryptionRun = {
+      id: runIdRef.current,
+      files: [...currentFiles],
+      fileKind,
+      password,
+      secretKey: trimmedSecretKey,
+      fileIndex: 0,
+      cancelled: false,
+    };
+    runRef.current = run;
+    void testCurrentFile(run);
+  }
+
+  return {
+    status,
+    startTest,
+    clearError,
+  };
+}
+
+interface DecryptionDownloadRun {
+  id: number;
+  files: File[];
+  fileKind: FileKind;
+  password: string;
+  secretKey: string;
+  fileIndex: number;
+  offset: number;
+  cancelled: boolean;
+}
+
+export function useDecryptionDownloadFlow() {
+  const [status, setStatus] = useState<DecryptionDownloadStatus>({ phase: 'idle' });
+  const runRef = useRef<DecryptionDownloadRun | null>(null);
+  const runIdRef = useRef(0);
+  const nextFileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useWorkerKeepAlive(status.phase === 'decrypting');
+
+  function clearNextFileTimer() {
+    if (nextFileTimerRef.current !== null) {
+      clearTimeout(nextFileTimerRef.current);
+      nextFileTimerRef.current = null;
+    }
+  }
+
+  function abortRun(message: string, returnToKeys = false) {
+    clearNextFileTimer();
+    if (runRef.current) {
+      runRef.current.cancelled = true;
+      runRef.current = null;
+    }
+    setStatus({ phase: 'error', message, returnToKeys });
+  }
+
+  async function prepareCurrentFile(run: DecryptionDownloadRun) {
+    const file = run.files[run.fileIndex];
+    if (!file || run.cancelled || runRef.current?.id !== run.id) return;
+
+    setStatus({
+      phase: 'decrypting',
+      fileIndex: run.fileIndex,
+      totalFiles: run.files.length,
+      fileName: file.name,
+      percent: null,
+    });
+
+    try {
+      const worker = await getActiveServiceWorker();
+      const prefix = await file.slice(0, FILE_PREFIX_BYTES).arrayBuffer();
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+
+      postWorkerCommand(
+        worker,
+        {
+          cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+          filename: file.name,
+          prefix,
+        },
+        [prefix],
+      );
+    } catch (error) {
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+      const message = error instanceof Error ? error.message : 'Failed to start decryption.';
+      abortRun(message);
+    }
+  }
+
+  async function sendInitialChunk(run: DecryptionDownloadRun, source: ServiceWorker | null) {
+    const file = run.files[run.fileIndex];
+    if (!file || run.cancelled || runRef.current?.id !== run.id) return;
+
+    const id = crypto.randomUUID();
+    window.open(`/file?download=${id}`, '_self');
+
+    try {
+      const worker = source ?? (await getActiveServiceWorker());
+      const headerSize = headerBytesFor(run.fileKind);
+      const [fileHeader, chunk] = await Promise.all([
+        file.slice(0, headerSize).arrayBuffer(),
+        file.slice(headerSize, headerSize + CIPHER_CHUNK_SPAN).arrayBuffer(),
+      ]);
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+
+      const nextOffset = headerSize + CIPHER_CHUNK_SPAN;
+      const last = nextOffset >= file.size;
+      run.offset = nextOffset;
+
+      if (run.fileKind === 'asymmetric') {
+        postWorkerCommand(
+          worker,
+          {
+            cmd: 'INIT_ASYMMETRIC_DECRYPTION',
+            secretKey: run.secretKey,
+            fileHeader,
+            chunk,
+            last,
+          },
+          [fileHeader, chunk],
+        );
+        return;
+      }
+
+      postWorkerCommand(
+        worker,
+        {
+          cmd: 'INIT_SYMMETRIC_DECRYPTION',
+          password: run.password,
+          fileHeader,
+          chunk,
+          last,
+        },
+        [fileHeader, chunk],
+      );
+    } catch (error) {
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+      const message =
+        error instanceof Error ? error.message : 'Failed to read file for decryption.';
+      abortRun(message);
+    }
+  }
+
+  async function sendNextChunk(run: DecryptionDownloadRun, source: ServiceWorker | null) {
+    const file = run.files[run.fileIndex];
+    if (!file || run.cancelled || runRef.current?.id !== run.id) return;
+
+    const headerSize = headerBytesFor(run.fileKind);
+    const payloadSize = Math.max(0, file.size - headerSize);
+    const processed = Math.max(0, run.offset - headerSize);
+    const percent =
+      payloadSize > 0 ? Math.min(99, Math.round((processed / payloadSize) * 100)) : 100;
+
+    setStatus({
+      phase: 'decrypting',
+      fileIndex: run.fileIndex,
+      totalFiles: run.files.length,
+      fileName: file.name,
+      percent,
+    });
+
+    try {
+      const worker = source ?? (await getActiveServiceWorker());
+      const start = run.offset;
+      const chunk = await file.slice(start, start + CIPHER_CHUNK_SPAN).arrayBuffer();
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+
+      const nextOffset = start + CIPHER_CHUNK_SPAN;
+      const last = nextOffset >= file.size;
+      run.offset = nextOffset;
+
+      postWorkerCommand(worker, { cmd: 'PROCEED_DECRYPTION', chunk, last }, [chunk]);
+    } catch (error) {
+      if (run.cancelled || runRef.current?.id !== run.id) return;
+      const message = error instanceof Error ? error.message : 'Failed to continue decryption.';
+      abortRun(message);
+    }
+  }
+
+  function handleFileFinished(run: DecryptionDownloadRun) {
+    if (run.cancelled || runRef.current?.id !== run.id) return;
+
+    const nextIndex = run.fileIndex + 1;
+    if (nextIndex < run.files.length) {
+      const currentFile = run.files[run.fileIndex];
+      if (currentFile) {
+        setStatus({
+          phase: 'decrypting',
+          fileIndex: run.fileIndex,
+          totalFiles: run.files.length,
+          fileName: currentFile.name,
+          percent: 100,
+        });
+      }
+
+      run.fileIndex = nextIndex;
+      run.offset = 0;
+
+      clearNextFileTimer();
+      nextFileTimerRef.current = setTimeout(() => {
+        nextFileTimerRef.current = null;
+        void prepareCurrentFile(run);
+      }, NEXT_FILE_DELAY_MS);
+      return;
+    }
+
+    runRef.current = null;
+    setStatus({ phase: 'completed', decryptedCount: run.files.length });
+  }
+
+  const onWorkerMessage = useEffectEvent((event: MessageEvent) => {
+    const run = runRef.current;
+    if (!run || run.cancelled) return;
+
+    const reply = replyOf(event);
+    if (!reply) return;
+
+    const source = sourceOf(event);
+
+    switch (reply) {
+      case 'FILE_PREPARED_DECRYPTION':
+        void sendInitialChunk(run, source);
+        break;
+      case 'DECRYPTION_CONTINUE':
+        void sendNextChunk(run, source);
+        break;
+      case 'DECRYPTION_FINISHED':
+        handleFileFinished(run);
+        break;
+      case 'INVALID_PASSWORD':
+        abortRun('The decryption password is invalid.', true);
+        break;
+      case 'WRONG_PASSWORD':
+        abortRun('Wrong password for this file.', true);
+        break;
+      case 'INVALID_SECRET_KEY':
+        abortRun('Your private key is invalid.', true);
+        break;
+      case 'WRONG_SECRET_KEY':
+        abortRun('Wrong private key for this file.', true);
+        break;
+      case 'INVALID_FILE':
+        abortRun('This file is not encrypted or is corrupted.', false);
+        break;
+      case 'UNSUPPORTED_FILE_VERSION':
+        abortRun('This file was encrypted with an unsupported version.', false);
+        break;
+      case 'DECRYPTION_FAILED':
+        abortRun('Decryption failed. The file may be corrupted or tampered with.', false);
+        break;
+      default:
+        break;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    const handleMessage = (event: Event) => {
+      onWorkerMessage(event as MessageEvent);
+    };
+    navigator.serviceWorker.addEventListener('message', handleMessage);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleMessage);
+      clearNextFileTimer();
+      if (runRef.current) {
+        runRef.current.cancelled = true;
+        runRef.current = null;
+      }
+    };
+  }, []);
+
+  function startDecryption() {
+    if (runRef.current && !runRef.current.cancelled) return;
+
+    const currentFiles = useDecryptionFileStore.getState().files;
+    const { fileKind, password, secretKey } = useDecryptionStore.getState();
+
+    if (currentFiles.length === 0 || !fileKind) {
+      setStatus({
+        phase: 'error',
+        message: 'No files selected for decryption.',
+        returnToKeys: false,
+      });
+      return;
+    }
+
+    const trimmedSecretKey = secretKey.trim();
+    if (fileKind === 'symmetric' && !password) {
+      setStatus({
+        phase: 'error',
+        message: 'Enter a password before decrypting.',
+        returnToKeys: true,
+      });
+      return;
+    }
+    if (fileKind === 'asymmetric' && !trimmedSecretKey) {
+      setStatus({
+        phase: 'error',
+        message: 'Enter your private key before decrypting.',
+        returnToKeys: true,
+      });
+      return;
+    }
+
+    clearNextFileTimer();
+    runIdRef.current += 1;
+    const run: DecryptionDownloadRun = {
+      id: runIdRef.current,
+      files: [...currentFiles],
+      fileKind,
+      password,
+      secretKey: trimmedSecretKey,
+      fileIndex: 0,
+      offset: 0,
+      cancelled: false,
+    };
+    runRef.current = run;
+    void prepareCurrentFile(run);
+  }
+
+  return {
+    status,
+    startDecryption,
+  };
+}

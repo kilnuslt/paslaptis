@@ -28,10 +28,10 @@ const ENCRYPTION_METHODS: ReadonlyArray<{
 
 export default function EtKeySection({
   handleBack,
-  setStep,
+  handleNext,
 }: {
   handleBack: () => void;
-  setStep: Dispatch<SetStateAction<number>>;
+  handleNext: () => void;
 }) {
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
   const setEncryptionMethod = useEncryptionStore((s) => s.setEncryptionMethod);
@@ -40,7 +40,7 @@ export default function EtKeySection({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        setStep(2);
+        handleNext();
       }}
       noValidate
     >
@@ -90,10 +90,10 @@ export default function EtKeySection({
           </RadioGroup>
         </Field>
         {encryptionMethod === 'passwordKey' && (
-          <EtKeySectionPassword setStep={setStep} handleBack={handleBack} />
+          <EtKeySectionPassword handleNext={handleNext} handleBack={handleBack} />
         )}
         {encryptionMethod === 'publicKey' && (
-          <EtKeySectionPublic setStep={setStep} handleBack={handleBack} />
+          <EtKeySectionPublic handleNext={handleNext} handleBack={handleBack} />
         )}
       </FieldGroup>
     </form>

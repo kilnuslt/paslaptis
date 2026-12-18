@@ -13,10 +13,10 @@ import { Button } from '@/components/ui/button';
 import { SwReply } from '@/types/sw.types';
 
 export default function EtDownloadSection({
-  onBack,
+  handleBack,
   setStep,
 }: {
-  onBack: () => void;
+  handleBack: () => void;
   setStep: Dispatch<SetStateAction<number>>;
 }) {
   const files = useFileStore((s) => s.files);
@@ -98,7 +98,7 @@ export default function EtDownloadSection({
       ) : null}
 
       <div className="flex gap-xs">
-        <Button type="button" variant="ghost" disabled={isEncrypting} onClick={onBack}>
+        <Button type="button" variant="ghost" disabled={isEncrypting} onClick={handleBack}>
           Back
         </Button>
         <Button

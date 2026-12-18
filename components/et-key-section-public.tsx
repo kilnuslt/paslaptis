@@ -3,17 +3,18 @@ import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { KeyPairGeneration } from './key-pair-generation';
+import MainNavigationButtons from './main-navigation-buttons';
 import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 export default function EtKeySectionPublic({
-  setStep,
   handleBack,
+  handleNext,
 }: {
-  setStep: Dispatch<SetStateAction<number>>;
   handleBack: () => void;
+  handleNext: () => void;
 }) {
   const publicKey = useEncryptionStore((e) => e.publicKey);
   const setPublicKey = useEncryptionStore((e) => e.setPublicKey);
@@ -50,7 +51,7 @@ export default function EtKeySectionPublic({
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-md">
       <Field data-invalid={hasError || undefined}>
         <FieldLabel htmlFor="public-key-input" className="flex items-end justify-between">
           <span>Recipient&apos;s public key</span>
@@ -119,38 +120,27 @@ export default function EtKeySectionPublic({
             </Tooltip>
           </InputGroupAddon>
         </InputGroup>
-        {keyFileError ? (
-          <FieldError>{keyFileError}</FieldError>
-        ) : !hasPublicKey ? (
-          <FieldDescription className="h-5">
-            Only the holder of the matching private key will be able to decrypt these files.
-          </FieldDescription>
-        ) : isPublicKeyValid ? (
-          <FieldDescription className="flex h-5 items-center gap-1.5 text-success">
-            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            Valid MLKEM1024-P384 public key
-          </FieldDescription>
-        ) : (
-          <FieldError className="flex items-center gap-1.5">
-            Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.
-          </FieldError>
-        )}
+        <div className="min-h-7">
+          {keyFileError ? (
+            <FieldError>{keyFileError}</FieldError>
+          ) : !hasPublicKey ? (
+            <FieldDescription className="flex">
+              Only the holder of the matching private key will be able to decrypt these files.
+            </FieldDescription>
+          ) : isPublicKeyValid ? (
+            <FieldDescription className="flex items-center gap-1.5 text-success">
+              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              Valid MLKEM1024-P384 public key
+            </FieldDescription>
+          ) : (
+            <FieldError className="flex h-5 items-center gap-1.5">
+              Invalid public key. Paste a valid MLKEM1024-P384 public key or load a .public file.
+            </FieldError>
+          )}
+        </div>
       </Field>
       <KeyPairGeneration open={open} setOpen={setOpen} />
-      <div className="flex gap-xs">
-        <Button type="button" onClick={handleBack} variant="ghost">
-          Back
-        </Button>
-        <Button
-          type="submit"
-          className="grow"
-          disabled={!isPublicKeyValid}
-          variant="secondary"
-          onClick={() => setStep(2)}
-        >
-          Next
-        </Button>
-      </div>
+      <MainNavigationButtons back={handleBack} next={handleNext} disabled={!isPublicKeyValid} />
     </div>
   );
 }

@@ -43,10 +43,10 @@
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
   --spacing-xs: 0.625rem;
-  --spacing-sm: 1rem;
-  --spacing-md: 1.5rem;
-  --spacing-lg: 1.9rem;
-  --spacing-xl: 3rem;
+  --spacing-sm: 0.75rem;
+  --spacing-md: 1.25rem;
+  --spacing-lg: 1.5rem;
+  --spacing-xl: 2rem;
   --width-xs: var(--container-xs);
   --width-sm: var(--container-sm);
   --width-md: var(--container-md);
@@ -62,7 +62,7 @@
   --max-width-md: var(--container-md);
   --max-width-lg: var(--container-lg);
   --max-width-xl: var(--container-xl);
-  --radius: 1rem;
+  --radius: 0.8125rem;
   --default-transition-duration: calc(150ms * var(--kf-speed, 1));
   --default-transition-timing-function: var(--ease-house);
 }

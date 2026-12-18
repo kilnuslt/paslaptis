@@ -15,8 +15,12 @@ export default function EncryptionTab() {
     setStep((cur) => Math.max(0, cur - 1));
   };
 
+  const handleNext = () => {
+    setStep((cur) => cur + 1);
+  };
+
   return (
-    <div className="mt-md flex flex-col gap-md">
+    <div className="flex flex-col gap-md">
       <h2 className="text-2xl leading-none font-medium">
         {step === 0 ? 'Choose files' : step === 1 ? 'Choose encryption' : 'Review'}
       </h2>
@@ -27,15 +31,15 @@ export default function EncryptionTab() {
             type="button"
             className="mt-md w-full"
             variant="secondary"
-            onClick={() => setStep(1)}
+            onClick={handleNext}
             disabled={!files.length}
           >
             Next
           </Button>
         </div>
       ) : null}
-      {step === 1 ? <EtKeySection handleBack={handleBack} setStep={setStep} /> : null}
-      {step === 2 ? <EtDownloadSection onBack={handleBack} setStep={setStep} /> : null}
+      {step === 1 ? <EtKeySection handleBack={handleBack} handleNext={handleNext} /> : null}
+      {step >= 2 ? <EtDownloadSection handleBack={handleBack} setStep={setStep} /> : null}
     </div>
   );
 }

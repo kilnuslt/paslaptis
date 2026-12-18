@@ -6,7 +6,14 @@ import { generateAsymmetricKeys } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { startFileDownload } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import {
   InputGroup,
@@ -37,104 +44,98 @@ export function KeyPairGeneration({
   }
 
   return (
-    <div aria-hidden={!open} hidden={!open}>
-      <Card className="px-md py-sm">
-        <CardContent className="gap-4 p-0">
-          <div>
-            <CardHeader className="flex items-start justify-between p-0">
-              <div className="flex items-center gap-xs">
-                <InfoIcon className="size-4" />
-                <CardTitle>Public/private key pair generation:</CardTitle>
-              </div>
-              <CardAction>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Close"
-                  onClick={() => setOpen(false)}
-                >
-                  <XIcon />
-                </Button>
-              </CardAction>
-            </CardHeader>
-          </div>
-          <FieldGroup className="gap-4">
-            <Field>
-              <FieldLabel htmlFor="generatedPublicKey">Public key</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="generatedPublicKey"
-                  readOnly
-                  value={generatedPublicKey}
-                  placeholder="Public key"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="cursor-pointer font-mono"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(generatedPublicKey);
-                  }}
-                />
-                {generatedPublicKey ? (
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupTooltipButton
-                      label="Download public key"
-                      icon={<DownloadIcon />}
-                      onClick={() => startFileDownload(generatedPublicKey, 'key.public')}
-                    />
-                  </InputGroupAddon>
-                ) : null}
-              </InputGroup>
-            </Field>
+    <Card className="gap-md" aria-hidden={!open} hidden={!open}>
+      <CardHeader>
+        <div className="flex items-center gap-xs">
+          <InfoIcon className="size-4" />
+          <CardTitle>Public/private key pair generation</CardTitle>
+        </div>
+        <CardDescription>
+          If you generate for a third-party recipient, share the keys through a secure channel.
+        </CardDescription>
+        <CardAction>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Close"
+            onClick={() => setOpen(false)}
+          >
+            <XIcon />
+          </Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="gap-4 p-0">
+        <FieldGroup className="gap-4">
+          <Field>
+            <FieldLabel htmlFor="generatedPublicKey">Public key</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="generatedPublicKey"
+                readOnly
+                value={generatedPublicKey}
+                placeholder="Public key"
+                autoComplete="off"
+                spellCheck={false}
+                className="cursor-pointer font-mono"
+                onClick={() => {
+                  void navigator.clipboard.writeText(generatedPublicKey);
+                }}
+              />
+              {generatedPublicKey ? (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupTooltipButton
+                    label="Download public key"
+                    icon={<DownloadIcon />}
+                    onClick={() => startFileDownload(generatedPublicKey, 'key.public')}
+                  />
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+          </Field>
 
-            <Field>
-              <FieldLabel htmlFor="generatedPrivateKey">Private key</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="generatedPrivateKey"
-                  type="text"
-                  readOnly
-                  value={generatedPrivateKey}
-                  placeholder="Private key"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-describedby="generatedPrivateKey-notice"
-                  className="cursor-pointer font-mono"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(generatedPrivateKey);
-                  }}
-                />
-                {generatedPrivateKey ? (
-                  <InputGroupAddon align="inline-end">
-                    <InputGroupTooltipButton
-                      label="Download private key"
-                      icon={<DownloadIcon />}
-                      onClick={() => startFileDownload(generatedPrivateKey, 'key.private')}
-                    />
-                  </InputGroupAddon>
-                ) : null}
-              </InputGroup>
-              <FieldDescription id="generatedPrivateKey-notice">
-                Never share your private key to anyone! Only public keys should be exchanged. If you
-                generate for a third-party recipient, share the keys through a secure channel.
-              </FieldDescription>
-            </Field>
-          </FieldGroup>
-          <div className="flex justify-center">
-            <Button
-              type="button"
-              variant="outline"
-              className="keyPairGenerateBtn w-full sm:w-1/2"
-              pendingAnnouncement="Generating key pair"
-              onClick={() => generateKeys()}
-            >
-              {generatedPrivateKey ? <RefreshCwIcon aria-hidden="true" /> : null}
-              {generatedPrivateKey ? 'Generate another pair' : 'Generate key pair'}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+          <Field>
+            <FieldLabel htmlFor="generatedPrivateKey">Private key</FieldLabel>
+            <InputGroup>
+              <InputGroupInput
+                id="generatedPrivateKey"
+                type="text"
+                readOnly
+                value={generatedPrivateKey}
+                placeholder="Private key"
+                autoComplete="off"
+                spellCheck={false}
+                className="cursor-pointer font-mono"
+                onClick={() => {
+                  void navigator.clipboard.writeText(generatedPrivateKey);
+                }}
+              />
+              {generatedPrivateKey ? (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupTooltipButton
+                    label="Download private key"
+                    icon={<DownloadIcon />}
+                    onClick={() => startFileDownload(generatedPrivateKey, 'key.private')}
+                  />
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+          </Field>
+        </FieldGroup>
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            className="keyPairGenerateBtn w-full"
+            pendingAnnouncement="Generating key pair"
+            onClick={() => generateKeys()}
+          >
+            {generatedPrivateKey ? <RefreshCwIcon aria-hidden="true" /> : null}
+            {generatedPrivateKey ? 'Generate another pair' : 'Generate key pair'}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
