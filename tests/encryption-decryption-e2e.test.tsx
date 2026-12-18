@@ -454,10 +454,10 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
   }, 30_000);
 
   test('rejects unencrypted files and bit-flipped tampered ciphertexts through DecryptionTab', async () => {
-    // 1. Plaintext file rejected by CHECK_FILE
+    // 1. Plaintext file with .pslpts extension rejected by CHECK_FILE
     const { container: decPlain } = render(<DecryptionTab />);
     selectFilesInInput(decPlain.querySelector('input[type="file"]') as HTMLInputElement, [
-      createFile('plain.txt', 'not encrypted at all'),
+      createFile('plain.pslpts', 'not encrypted at all'),
     ]);
     fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
 

@@ -5,6 +5,7 @@ import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_SIZE,
   FILE_PREFIX_BYTES,
+  MIN_PASSWORD_LENGTH,
   STREAM_ABYTES,
   SYMMETRIC_FILE_HEADER_BYTES,
 } from '@/lib/constants';
@@ -344,9 +345,22 @@ describe('DecryptionTab — Step 0: File selection & CHECK_FILE inspection (DtFi
     await advanceThroughFileCheck(c4, [asymExactMin], 'ASYMMETRIC_FILE');
   });
 
+  test('rejects non-.pslpts files via file input accept filter', () => {
+    const { container } = render(<DecryptionTab />);
+    const input = getDropzoneFileInput(container);
+    expect(input.getAttribute('accept')).toBe('.pslpts');
+
+    selectFilesInInput(input, [createFile('plain.txt', 'hello')]);
+
+    expect(useDecryptionFileStore.getState().files).toHaveLength(0);
+    expect(
+      (screen.getByRole('button', { name: 'Start decryption' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
   test('displays INVALID_FILE and UNSUPPORTED_FILE_VERSION errors with filename only for multi-file batches', async () => {
     // Single file: filename is NOT repeated in AlertDescription
-    const singleBad = createFile('plain.txt', 'hello');
+    const singleBad = createFile('corrupt.pslpts', 'hello');
     const { container } = render(<DecryptionTab />);
     selectFilesInInput(getDropzoneFileInput(container), [singleBad]);
     fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
@@ -447,8 +461,12 @@ describe('DecryptionTab — Step 1: Password verification (DtKeySectionPassword 
     fireEvent.click(hideBtn);
     expect(passwordInput.type).toBe('password');
 
-    // Any non-empty password enables Next
+    // Passwords shorter than MIN_PASSWORD_LENGTH keep Next disabled
     setInputValue(passwordInput, 'a');
+    expect(nextBtn.disabled).toBe(true);
+    setInputValue(passwordInput, 'a'.repeat(MIN_PASSWORD_LENGTH - 1));
+    expect(nextBtn.disabled).toBe(true);
+    setInputValue(passwordInput, 'a'.repeat(MIN_PASSWORD_LENGTH));
     expect(nextBtn.disabled).toBe(false);
     setInputValue(passwordInput, VALID_PASSWORD);
 
@@ -522,7 +540,7 @@ describe('DecryptionTab — Step 1: Password verification (DtKeySectionPassword 
     await advanceThroughFileCheck(container, [file1, file2], 'SYMMETRIC_FILE');
 
     const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
-    setInputValue(passwordInput, 'wrong-pass');
+    setInputValue(passwordInput, 'wrong-password');
 
     let offset = sw.posted.length;
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -536,7 +554,7 @@ describe('DecryptionTab — Step 1: Password verification (DtKeySectionPassword 
     expect(screen.queryByText('Cannot decrypt file')).toBeNull();
 
     // Typing clears credential error immediately
-    setInputValue(passwordInput, 'another-pass');
+    setInputValue(passwordInput, 'another-password');
     expect(screen.queryByText(/Wrong password/)).toBeNull();
     expect(passwordInput.getAttribute('aria-invalid')).toBe('false');
 
