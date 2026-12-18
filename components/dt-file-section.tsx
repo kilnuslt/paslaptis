@@ -37,6 +37,7 @@ export default function DtFileSection({ handleNext }: { handleNext: () => void }
     <div>
       <MotionConfig reducedMotion="user">
         <FileInput
+          accept=".pslpts"
           multiple
           disabled={isChecking}
           controller={controller}
