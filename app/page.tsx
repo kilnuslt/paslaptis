@@ -1,37 +1,64 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { MoveDownIcon, MoveUpIcon } from 'lucide-react';
-import { div } from 'motion/react-m';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircleIcon, MoveDownIcon, MoveUpIcon } from 'lucide-react';
+import { useMultiTabCheck } from '@/lib/hooks/use-multi-tab-check';
 import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 export default function Home() {
-  const [isSwSupported, setIsSwSupported] = useState(true);
+  const [swRegistered, setSwRegistered] = useState(true);
+  const [isBrowserSupported] = useState(true);
+
+  const multiTabSession = useMultiTabCheck();
 
   useEffect(() => {
-    if (!('serviceWorker' in navigator)) {
-      setIsSwSupported(false);
-      return;
-    }
+    const safariBrowser =
+      /Safari/.test(navigator.userAgent) && /Apple Computer/.test(navigator.vendor);
+    const isServiceWorkersSupported = 'serviceWorker' in navigator;
+    const isBroadcastChannelSupported = typeof BroadcastChannel !== 'undefined';
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker
-        .register('/sw.js', { scope: '/', type: 'module' })
-        .then((registration) => {
-          console.log('SW registered:', registration);
-          setIsSwSupported(true);
-        })
-        .catch((err) => console.error('SW registration failed:', err));
-    }
+    if (!isBroadcastChannelSupported || safariBrowser)
+      if (isServiceWorkersSupported) {
+        navigator.serviceWorker
+          .register('/sw.js', { scope: '/', type: 'module' })
+          .then((registration) => {
+            console.log('SW registered:', registration);
+            setSwRegistered(true);
+          })
+          .catch((err) => {
+            console.error('SW registration failed:', err);
+            setSwRegistered(false);
+          });
+      }
   }, []);
 
-  if (!isSwSupported)
+  if (!swRegistered)
     return (
       <div className="text-center text-muted-foreground">
-        Your browser is not supported, use last version of Chrome of Firefox
+        Service worker registration failed, try again
       </div>
+    );
+
+  if (!isBrowserSupported)
+    return (
+      <div className="text-center text-muted-foreground">
+        Your browser is outdated, use last version of Chrome of Firefox
+      </div>
+    );
+
+  if (multiTabSession)
+    return (
+      <Alert variant="destructive" className="mt-lg">
+        <AlertCircleIcon />
+        <AlertTitle>Multi tab sessions detected</AlertTitle>
+        <AlertDescription>
+          The app is already running in another tab. Please avoid encrypting or decrypting files in
+          parallel tabs due to risks associated with security and file corruption.
+        </AlertDescription>
+      </Alert>
     );
 
   return (
@@ -57,7 +84,6 @@ export default function Home() {
           <DecryptionTab />
         </TabsContent>
       </Tabs>
-      <div className="mt-8"></div>
     </div>
   );
 }

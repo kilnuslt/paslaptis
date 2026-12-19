@@ -248,21 +248,3 @@ export function startFileDownload(data: any, filename: string, mime?: string) {
 export async function waitUntilWorkerReady() {
   await navigator.serviceWorker.ready;
 }
-
-export function createTabId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-export function getTabOpenedAt(): number {
-  if (typeof performance !== 'undefined' && typeof performance.timeOrigin === 'number') {
-    return performance.timeOrigin + performance.now();
-  }
-  return Date.now();
-}
