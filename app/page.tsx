@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircleIcon, MoveDownIcon, MoveUpIcon } from 'lucide-react';
 import { useMultiTabCheck } from '@/lib/hooks/use-multi-tab-check';
 import DecryptionTab from '@/components/decryption-tab';
@@ -15,24 +15,21 @@ export default function Home() {
   const multiTabSession = useMultiTabCheck();
 
   useEffect(() => {
-    const safariBrowser =
-      /Safari/.test(navigator.userAgent) && /Apple Computer/.test(navigator.vendor);
     const isServiceWorkersSupported = 'serviceWorker' in navigator;
     const isBroadcastChannelSupported = typeof BroadcastChannel !== 'undefined';
 
-    if (!isBroadcastChannelSupported || safariBrowser)
-      if (isServiceWorkersSupported) {
-        navigator.serviceWorker
-          .register('/sw.js', { scope: '/', type: 'module' })
-          .then((registration) => {
-            console.log('SW registered:', registration);
-            setSwRegistered(true);
-          })
-          .catch((err) => {
-            console.error('SW registration failed:', err);
-            setSwRegistered(false);
-          });
-      }
+    if (isServiceWorkersSupported && isBroadcastChannelSupported) {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/', type: 'module' })
+        .then((registration) => {
+          console.log('SW registered:', registration);
+          setSwRegistered(true);
+        })
+        .catch((err) => {
+          console.error('SW registration failed:', err);
+          setSwRegistered(false);
+        });
+    }
   }, []);
 
   if (!swRegistered)

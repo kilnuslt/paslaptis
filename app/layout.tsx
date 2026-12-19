@@ -22,7 +22,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: 'paslaptis',
-  description: 'Fast and secure post-quantum file encryption',
+  description: 'Fast and easy-to-use post-quantum file encryption and digital signing',
 };
 
 export default function RootLayout({ children }: LayoutProps<'/'>) {
