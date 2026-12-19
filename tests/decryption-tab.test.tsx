@@ -626,7 +626,7 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
     setInputValue(keyInput, formatKeyToPem(VALID_SECRET_KEY, 'private').replace(/\r?\n/g, ''));
     expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
     expect(keyInput.getAttribute('aria-invalid')).toBe('false');
-    expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+    expect(screen.getByText('Valid private key')).toBeTruthy();
     expect(nextBtn.disabled).toBe(false);
 
     // Visibility toggle appears when non-empty
@@ -671,7 +671,7 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
     await waitFor(() => {
       expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
     });
-    expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+    expect(screen.getByText('Valid private key')).toBeTruthy();
     expect(keyInput.getAttribute('aria-invalid')).toBe('false');
     expect(nextBtn.disabled).toBe(false);
 
@@ -692,7 +692,7 @@ describe('DecryptionTab — Step 1: Private key verification (DtKeySectionPrivat
     await waitFor(() => {
       expect(useDecryptionStore.getState().secretKey).toBe(VALID_SECRET_KEY);
     });
-    expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+    expect(screen.getByText('Valid private key')).toBeTruthy();
     expect(keyInput.getAttribute('aria-invalid')).toBe('false');
     expect(nextBtn.disabled).toBe(false);
   });

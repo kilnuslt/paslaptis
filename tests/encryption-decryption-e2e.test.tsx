@@ -423,7 +423,7 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
       ) as HTMLInputElement;
       selectFilesInInput(keyFileInput, [createFile('key.private.pem', downloadedPrivatePem)]);
       await waitFor(() => {
-        expect(screen.getByText('Valid MLKEM1024-P384 private key')).toBeTruthy();
+        expect(screen.getByText('Valid private key')).toBeTruthy();
       });
 
       fireEvent.click(screen.getByRole('button', { name: 'Next' }));

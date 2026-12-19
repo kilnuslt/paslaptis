@@ -111,6 +111,7 @@ export default function EtKeySectionDs() {
                 <Button
                   type="button"
                   variant="link"
+                  aria-label="Generate signing keys"
                   className="h-auto px-0.5 py-0 text-xs text-muted-foreground underline"
                   onClick={() => setOpen(true)}
                 >

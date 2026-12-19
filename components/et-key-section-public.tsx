@@ -123,7 +123,7 @@ export default function EtKeySectionPublic() {
           ) : isPublicKeyValid ? (
             <FieldDescription className="flex items-center gap-1.5 text-success">
               <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Valid private key
+              Valid public key
             </FieldDescription>
           ) : (
             <FieldError className="flex h-5 items-center gap-1.5">

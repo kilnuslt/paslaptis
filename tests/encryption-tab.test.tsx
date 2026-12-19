@@ -361,13 +361,13 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
     setInputValue(keyInput, formatKeyToPem(VALID_PUBLIC_KEY, 'public').replace(/\r?\n/g, ''));
     expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
     expect(keyInput.getAttribute('aria-invalid')).toBe('false');
-    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.getByText('Valid public key')).toBeTruthy();
     expect(nextBtn.disabled).toBe(false);
 
     // Valid public key padded with whitespace
     setInputValue(keyInput, `  ${VALID_PUBLIC_KEY}\n`);
     expect(keyInput.getAttribute('aria-invalid')).toBe('false');
-    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.getByText('Valid public key')).toBeTruthy();
     expect(nextBtn.disabled).toBe(false);
 
     // Clear button resets key and disables Next
@@ -412,7 +412,7 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
     await waitFor(() => {
       expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
     });
-    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.getByText('Valid public key')).toBeTruthy();
     expect(screen.queryByText('Could not read the selected key file.')).toBeNull();
     expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
       false,
@@ -435,7 +435,7 @@ describe('EncryptionTab — Step 1: Public key mode & KeyPairGeneration', () => 
     await waitFor(() => {
       expect(useEncryptionStore.getState().publicKey).toBe(VALID_PUBLIC_KEY);
     });
-    expect(screen.getByText('Valid MLKEM1024-P384 public key')).toBeTruthy();
+    expect(screen.getByText('Valid public key')).toBeTruthy();
     expect(screen.queryByText('Could not read the selected key file.')).toBeNull();
     expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
       false,
@@ -1147,7 +1147,7 @@ describe('EncryptionTab — Optional Digital Signature (EtKeySectionDs)', () => 
     setInputValue(signingInput, formatKeyToPem(VALID_SIGNING_SECRET_KEY, 'signingPrivate'));
     expect(useEncryptionStore.getState().signingSecretKey).toBe(VALID_SIGNING_SECRET_KEY);
     expect(signingInput.getAttribute('aria-invalid')).toBe('false');
-    expect(screen.getByText('Valid ML-DSA-87 private key')).toBeTruthy();
+    expect(screen.getByText('Valid signing private key')).toBeTruthy();
     expect(nextBtn.disabled).toBe(false);
 
     // Show/hide visibility toggle
@@ -1182,7 +1182,7 @@ describe('EncryptionTab — Optional Digital Signature (EtKeySectionDs)', () => 
     expect(validPemFile.size).toBeLessThan(10_000);
     selectFilesInInput(fileInput, [validPemFile]);
     await waitFor(() => {
-      expect(screen.getByText('Valid ML-DSA-87 private key')).toBeTruthy();
+      expect(screen.getByText('Valid signing private key')).toBeTruthy();
     });
 
     // Clear button resets key and disables Next
