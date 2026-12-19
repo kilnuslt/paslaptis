@@ -5,8 +5,6 @@ const nextConfig: NextConfig = {
     agentUpgrade: false,
   },
   agentRules: false,
-  cacheComponents: true,
-  partialPrefetching: true,
   turbopack: {
     rules: {
       '*.css': {
@@ -15,6 +13,7 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  output: 'export',
 };
 
 export default nextConfig;

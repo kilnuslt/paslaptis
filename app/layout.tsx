@@ -1,6 +1,5 @@
 import { Geist_Mono, Manrope, Montserrat_Alternates } from 'next/font/google';
 import './globals.css';
-import Script from 'next/script';
 import { ThemeProvider } from '@teispace/next-themes';
 import { cn } from '@/lib/utils';
 import Footer from '@/components/footer';
@@ -40,13 +39,6 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       )}
       suppressHydrationWarning
     >
-      <head>
-        <Script
-          src="//unpkg.com/react-scan/dist/auto.global.js"
-          crossOrigin="anonymous"
-          strategy="beforeInteractive"
-        />
-      </head>
       <body className="flex min-h-full flex-col items-center">
         <ThemeProvider
           attribute="class"
