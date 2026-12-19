@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
@@ -26,6 +26,7 @@ import { generateAsymmetricKeys, generateSigningKeys } from '@/lib/crypto';
 import {
   ABYTES,
   DEFAULT_REKEY_INTERVAL,
+  DS_SECRET_KEY_BYTES,
   DS_SIGNATURE_BYTES,
   HEADER_BYTES,
   KEY_BYTES,
@@ -2890,5 +2891,264 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
     const symRes = await symStream;
     expect(symRes.ok).toBe(false);
     expect(symRes.data.byteLength).toBe(0);
+  }, 20_000);
+
+  test('cancelling download wipes signing secret key, SHA-512 hasher, and secretstream state for encryption and decryption', async () => {
+    const client = createMockClient();
+    const isAllZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
+
+    type CapturedSecrets = {
+      signingKeys: Uint8Array[];
+      streamKeys: Uint8Array[];
+      noncePrefixes: Uint8Array[];
+      hashers: ReturnType<typeof sha512.create>[];
+    };
+
+    const captureSecrets = async <T>(
+      fn: () => Promise<T>,
+    ): Promise<{ result: T; captured: CapturedSecrets }> => {
+      const captured: CapturedSecrets = {
+        signingKeys: [],
+        streamKeys: [],
+        noncePrefixes: [],
+        hashers: [],
+      };
+      const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object;
+      const origSlice = Object.getOwnPropertyDescriptor(typedArrayProto, 'slice')!
+        .value as typeof Uint8Array.prototype.slice;
+      const origCreate = sha512.create.bind(sha512);
+
+      const sliceSpy = spyOn(Uint8Array.prototype, 'slice').mockImplementation(function (
+        this: Uint8Array,
+        start?: number,
+        end?: number,
+      ) {
+        const sliced = origSlice.call(this, start, end);
+        if (this.byteLength === DS_SECRET_KEY_BYTES && sliced.byteLength === DS_SECRET_KEY_BYTES) {
+          captured.signingKeys.push(sliced);
+        } else if (
+          this.byteLength === KEY_BYTES + HEADER_BYTES &&
+          start === 0 &&
+          end === KEY_BYTES
+        ) {
+          captured.streamKeys.push(sliced);
+        } else if (
+          this.byteLength === KEY_BYTES + HEADER_BYTES &&
+          start === KEY_BYTES &&
+          end === KEY_BYTES + HEADER_BYTES
+        ) {
+          captured.noncePrefixes.push(sliced);
+        }
+        return sliced;
+      });
+      const shaSpy = spyOn(sha512, 'create').mockImplementation(() => {
+        const hasher = origCreate();
+        captured.hashers.push(hasher);
+        return hasher;
+      });
+
+      try {
+        const result = await fn();
+        return { result, captured };
+      } finally {
+        sliceSpy.mockRestore();
+        shaSpy.mockRestore();
+      }
+    };
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'cancel-asym.bin',
+    });
+    const asymFetch = dispatchFetch(FILE_URL);
+    const { result: asymInit, captured: asymCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: recipientKeys.publicKey,
+        signingSecretKey: signerKeys.secretKey,
+        chunk: MULTI_PLAIN[0],
+        last: false,
+      }),
+    );
+    expect(asymInit.reply).toBe('ENCRYPTION_CONTINUE');
+    const asymLiveStreamKeys = asymCaptured.streamKeys.filter((k) => !isAllZero(k));
+    expect(asymCaptured.signingKeys.length).toBe(1);
+    expect(asymLiveStreamKeys.length).toBe(1);
+    expect(asymCaptured.noncePrefixes.length).toBe(1);
+    expect(asymCaptured.hashers.length).toBe(1);
+    expect(isAllZero(asymCaptured.signingKeys[0])).toBe(false);
+    expect(isAllZero(asymLiveStreamKeys[0])).toBe(false);
+    expect(isAllZero(asymCaptured.noncePrefixes[0])).toBe(false);
+    expect(() => asymCaptured.hashers[0].update(new Uint8Array(0))).not.toThrow();
+
+    await asymFetch.response!.body!.cancel();
+
+    expect(isAllZero(asymCaptured.signingKeys[0])).toBe(true);
+    expect(isAllZero(asymLiveStreamKeys[0])).toBe(true);
+    expect(isAllZero(asymCaptured.noncePrefixes[0])).toBe(true);
+    expect(() => asymCaptured.hashers[0].update(new Uint8Array(1))).toThrow();
+    expect(() =>
+      dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: true }, client),
+    ).toThrow('Secret stream is not initialized');
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'cancel-sym.bin',
+    });
+    const symFetch = dispatchFetch(FILE_URL);
+    const { result: symInit, captured: symCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_SYMMETRIC_ENCRYPTION',
+        password: SYM_PASSWORD,
+        signingSecretKey: signerKeys.secretKey,
+        chunk: MULTI_PLAIN[0],
+        last: false,
+      }),
+    );
+    expect(symInit.reply).toBe('ENCRYPTION_CONTINUE');
+    const symLiveStreamKeys = symCaptured.streamKeys.filter((k) => !isAllZero(k));
+    expect(symCaptured.signingKeys.length).toBe(1);
+    expect(symLiveStreamKeys.length).toBe(1);
+    expect(symCaptured.noncePrefixes.length).toBe(1);
+    expect(symCaptured.hashers.length).toBe(1);
+    expect(isAllZero(symCaptured.signingKeys[0])).toBe(false);
+    expect(() => symCaptured.hashers[0].update(new Uint8Array(0))).not.toThrow();
+
+    await symFetch.response!.body!.cancel();
+
+    expect(isAllZero(symCaptured.signingKeys[0])).toBe(true);
+    expect(isAllZero(symLiveStreamKeys[0])).toBe(true);
+    expect(isAllZero(symCaptured.noncePrefixes[0])).toBe(true);
+    expect(() => symCaptured.hashers[0].update(new Uint8Array(1))).toThrow();
+    expect(() =>
+      dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: true }, client),
+    ).toThrow('Secret stream is not initialized');
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_DECRYPTION',
+      filename: 'cancel-dec.pslpts',
+      prefix: asymMultiA.header.subarray(0, FILE_PREFIX_BYTES),
+    });
+    const decFetch = dispatchFetch(FILE_URL);
+    const { result: decInit, captured: decCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_DECRYPTION',
+        secretKey: recipientKeys.secretKey,
+        fileHeader: asymMultiA.header,
+        chunk: asymMultiA.cipherChunks[0],
+        last: false,
+      }),
+    );
+    expect(decInit.reply).toBe('DECRYPTION_CONTINUE');
+    const decLiveStreamKeys = decCaptured.streamKeys.filter((k) => !isAllZero(k));
+    expect(decLiveStreamKeys.length).toBe(1);
+    expect(decCaptured.noncePrefixes.length).toBe(1);
+    expect(isAllZero(decLiveStreamKeys[0])).toBe(false);
+    expect(isAllZero(decCaptured.noncePrefixes[0])).toBe(false);
+
+    await decFetch.response!.body!.cancel();
+
+    expect(isAllZero(decLiveStreamKeys[0])).toBe(true);
+    expect(isAllZero(decCaptured.noncePrefixes[0])).toBe(true);
+    expect(() =>
+      dispatchMessage(
+        { cmd: 'PROCEED_DECRYPTION', chunk: asymMultiA.cipherChunks[1], last: false },
+        client,
+      ),
+    ).toThrow('Secret stream is not initialized');
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'first.txt' });
+    const firstFetch = dispatchFetch(FILE_URL);
+    const { result: firstInit, captured: firstCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: recipientKeys.publicKey,
+        signingSecretKey: signerKeys.secretKey,
+        chunk: MULTI_PLAIN[0],
+        last: false,
+      }),
+    );
+    expect(firstInit.reply).toBe('ENCRYPTION_CONTINUE');
+    const firstLiveStreamKeys = firstCaptured.streamKeys.filter((k) => !isAllZero(k));
+    expect(firstLiveStreamKeys.length).toBe(1);
+    expect(isAllZero(firstCaptured.signingKeys[0])).toBe(false);
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'second.txt' });
+    const secondFetch = dispatchFetch(FILE_URL);
+    expect(isAllZero(firstCaptured.signingKeys[0])).toBe(true);
+    expect(isAllZero(firstLiveStreamKeys[0])).toBe(true);
+    expect(() => firstCaptured.hashers[0].update(new Uint8Array(1))).toThrow();
+
+    const secondStream = consumeStream(secondFetch.response!);
+    const { result: secondInit, captured: secondCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: recipientKeys.publicKey,
+        signingSecretKey: signerKeys.secretKey,
+        chunk: MULTI_PLAIN[0],
+        last: false,
+      }),
+    );
+    expect(secondInit.reply).toBe('ENCRYPTION_CONTINUE');
+
+    await firstFetch.response!.body!.cancel();
+    expect(isAllZero(secondCaptured.signingKeys[0])).toBe(false);
+    expect(() => secondCaptured.hashers[0].update(new Uint8Array(0))).not.toThrow();
+
+    expect(
+      (await sendCommand(client, { cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: true }))
+        .reply,
+    ).toBe('ENCRYPTION_FINISHED');
+    const secondResult = await secondStream;
+    expect(secondResult.ok).toBe(true);
+    expect(isAllZero(secondCaptured.signingKeys[0])).toBe(true);
+    expect(() => secondCaptured.hashers[0].update(new Uint8Array(1))).toThrow();
+
+    const stripped = dsStripSignature(secondResult.data);
+    expect(stripped).not.toBeNull();
+    expect(
+      await verifySignatureFlow(client, signerKeys.publicKey, stripped!.signature, [
+        stripped!.payload,
+      ]),
+    ).toEqual(['SIGNATURE_VERIFIED']);
+
+    await sendCommand(client, { cmd: 'PREPARE_FILE_NAME_ENCRYPTION', filename: 'enqueue-err.txt' });
+    const errFetch = dispatchFetch(FILE_URL);
+    const { result: errInit, captured: errCaptured } = await captureSecrets(() =>
+      sendCommand(client, {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: recipientKeys.publicKey,
+        signingSecretKey: signerKeys.secretKey,
+        chunk: MULTI_PLAIN[0],
+        last: false,
+      }),
+    );
+    expect(errInit.reply).toBe('ENCRYPTION_CONTINUE');
+    const errLiveStreamKeys = errCaptured.streamKeys.filter((k) => !isAllZero(k));
+    expect(errLiveStreamKeys.length).toBe(1);
+    expect(isAllZero(errCaptured.signingKeys[0])).toBe(false);
+
+    const enqueueSpy = spyOn(
+      ReadableStreamDefaultController.prototype,
+      'enqueue',
+    ).mockImplementation(() => {
+      throw new TypeError('Controller is already closed');
+    });
+    try {
+      expect(() =>
+        dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: false }, client),
+      ).toThrow('Controller is already closed');
+    } finally {
+      enqueueSpy.mockRestore();
+    }
+
+    expect(isAllZero(errCaptured.signingKeys[0])).toBe(true);
+    expect(isAllZero(errLiveStreamKeys[0])).toBe(true);
+    expect(isAllZero(errCaptured.noncePrefixes[0])).toBe(true);
+    expect(() => errCaptured.hashers[0].update(new Uint8Array(1))).toThrow();
+    expect(() =>
+      dispatchMessage({ cmd: 'PROCEED_ENCRYPTION', chunk: MULTI_PLAIN[1], last: true }, client),
+    ).toThrow('Secret stream is not initialized');
+    await errFetch.response!.body!.cancel();
   }, 20_000);
 });

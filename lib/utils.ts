@@ -115,35 +115,6 @@ export function toBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
   return new Uint8Array(data);
 }
 
-export function startFileDownload(data: any, filename: string, mime?: string) {
-  const blob = new Blob([data], { type: mime || 'application/octet-stream' });
-
-  const blobURL =
-    window.URL && window.URL.createObjectURL
-      ? window.URL.createObjectURL(blob)
-      : window.webkitURL.createObjectURL(blob);
-  const tempLink = document.createElement('a');
-  tempLink.style.display = 'none';
-  tempLink.href = blobURL;
-  tempLink.setAttribute('download', filename);
-
-  if (typeof tempLink.download === 'undefined') {
-    tempLink.setAttribute('target', '_blank');
-  }
-
-  document.body.appendChild(tempLink);
-  tempLink.click();
-
-  setTimeout(function () {
-    document.body.removeChild(tempLink);
-    window.URL.revokeObjectURL(blobURL);
-  }, 200);
-}
-
-export async function waitUntilWorkerReady() {
-  await navigator.serviceWorker.ready;
-}
-
 // PEM (RFC 7468) utisl
 
 export const PEM_MIME_TYPE = 'application/x-pem-file';
@@ -245,4 +216,53 @@ export function extractKeyBase64(input: string, expectedType: PemKeyType): strin
   }
 
   return trimmed;
+}
+
+// ui utils
+
+export function startFileDownload(data: any, filename: string, mime?: string) {
+  const blob = new Blob([data], { type: mime || 'application/octet-stream' });
+
+  const blobURL =
+    window.URL && window.URL.createObjectURL
+      ? window.URL.createObjectURL(blob)
+      : window.webkitURL.createObjectURL(blob);
+  const tempLink = document.createElement('a');
+  tempLink.style.display = 'none';
+  tempLink.href = blobURL;
+  tempLink.setAttribute('download', filename);
+
+  if (typeof tempLink.download === 'undefined') {
+    tempLink.setAttribute('target', '_blank');
+  }
+
+  document.body.appendChild(tempLink);
+  tempLink.click();
+
+  setTimeout(function () {
+    document.body.removeChild(tempLink);
+    window.URL.revokeObjectURL(blobURL);
+  }, 200);
+}
+
+export async function waitUntilWorkerReady() {
+  await navigator.serviceWorker.ready;
+}
+
+export function createTabId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function getTabOpenedAt(): number {
+  if (typeof performance !== 'undefined' && typeof performance.timeOrigin === 'number') {
+    return performance.timeOrigin + performance.now();
+  }
+  return Date.now();
 }

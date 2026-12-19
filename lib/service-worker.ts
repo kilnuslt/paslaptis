@@ -77,12 +77,14 @@ scope.addEventListener('fetch', (event) => {
   let streamControllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      clearStreamCryptoState();
       streamControllerRef = controller;
       session.controller = controller;
     },
     cancel() {
       if (session.controller === streamControllerRef) {
         session.controller = undefined;
+        clearSessionState();
       }
     },
   });
@@ -247,7 +249,7 @@ function replaceSessionState(
   session.dsSignState = dsSignState;
 }
 
-function clearSessionState(): void {
+function clearStreamCryptoState(): void {
   if (session.state) {
     ssDestroy(session.state);
     session.state = undefined;
@@ -257,6 +259,10 @@ function clearSessionState(): void {
     session.dsSignState = undefined;
   }
   session.aad = undefined;
+}
+
+function clearSessionState(): void {
+  clearStreamCryptoState();
   session.extension = undefined;
 }
 
@@ -269,30 +275,33 @@ function clearVerificationState(): void {
 }
 
 function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
-  const ciphertext = ssPush(streamState('push'), toBytes(chunk), streamTag(last), session.aad);
-  const controller = streamController();
-  controller.enqueue(ciphertext);
+  const state = streamState('push');
+  try {
+    const controller = streamController();
+    const ciphertext = ssPush(state, toBytes(chunk), streamTag(last), session.aad);
+    controller.enqueue(ciphertext);
 
-  if (session.dsSignState) {
-    dsUpdate(session.dsSignState, ciphertext);
-    if (last) {
-      const signature = dsFinalSign(session.dsSignState);
-      session.dsSignState = undefined;
-      controller.enqueue(signature);
+    if (session.dsSignState) {
+      dsUpdate(session.dsSignState, ciphertext);
+      if (last) {
+        const signature = dsFinalSign(session.dsSignState);
+        session.dsSignState = undefined;
+        controller.enqueue(signature);
+      }
     }
-  }
 
-  if (last) {
-    controller.close();
+    if (last) {
+      controller.close();
+      session.controller = undefined;
+      clearSessionState();
+    }
+  } catch (err) {
     session.controller = undefined;
-    session.state = undefined;
-    session.aad = undefined;
-    session.extension = undefined;
-    post(client, 'ENCRYPTION_FINISHED');
-    return;
+    clearSessionState();
+    throw err;
   }
 
-  post(client, 'ENCRYPTION_CONTINUE');
+  post(client, last ? 'ENCRYPTION_FINISHED' : 'ENCRYPTION_CONTINUE');
 }
 
 function initAsymmetricEncryption(
@@ -332,6 +341,7 @@ function initAsymmetricEncryption(
   let pushState: PushState | undefined;
   let dsSignState: DsSignState | undefined;
   let stateInstalled = false;
+  let succeeded = false;
   try {
     fileKey = deriveFileKey(sharedSecret);
     const controller = streamController();
@@ -354,10 +364,16 @@ function initAsymmetricEncryption(
       dsUpdate(dsSignState, header);
     }
     writeCipherChunk(client, chunk, last);
+    succeeded = true;
   } finally {
-    if (!stateInstalled) {
-      if (pushState) ssDestroy(pushState);
-      if (dsSignState) dsDestroy(dsSignState);
+    if (!succeeded) {
+      if (stateInstalled) {
+        session.controller = undefined;
+        clearSessionState();
+      } else {
+        if (pushState) ssDestroy(pushState);
+        if (dsSignState) dsDestroy(dsSignState);
+      }
     }
     if (signingSecretKey) clean(signingSecretKey);
     clean(sharedSecret);
@@ -392,6 +408,7 @@ async function initSymmetricEncryption(
   let pushState: PushState | undefined;
   let dsSignState: DsSignState | undefined;
   let stateInstalled = false;
+  let succeeded = false;
   try {
     passwordKey = await deriveKeyFromPassword(password, salt);
     fileKey = deriveFileKey(passwordKey);
@@ -415,10 +432,16 @@ async function initSymmetricEncryption(
       dsUpdate(dsSignState, header);
     }
     writeCipherChunk(client, chunk, last);
+    succeeded = true;
   } finally {
-    if (!stateInstalled) {
-      if (pushState) ssDestroy(pushState);
-      if (dsSignState) dsDestroy(dsSignState);
+    if (!succeeded) {
+      if (stateInstalled) {
+        session.controller = undefined;
+        clearSessionState();
+      } else {
+        if (pushState) ssDestroy(pushState);
+        if (dsSignState) dsDestroy(dsSignState);
+      }
     }
     if (signingSecretKey) clean(signingSecretKey);
     if (passwordKey) clean(passwordKey);
@@ -783,26 +806,33 @@ function initAsymmetricDecryption(
 }
 
 function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
-  const message = openChunk(streamState('pull'), chunk, last, session.aad);
+  const state = streamState('pull');
+  let message: Uint8Array | undefined;
+  try {
+    message = openChunk(state, chunk, last, session.aad);
 
-  if (!message) {
-    failDecryption(client, 'DECRYPTION_FAILED');
-    return;
-  }
+    if (!message) {
+      failDecryption(client, 'DECRYPTION_FAILED');
+      return;
+    }
 
-  const controller = streamController();
-  controller.enqueue(message);
+    const controller = streamController();
+    controller.enqueue(message);
+    message = undefined;
 
-  if (last) {
-    controller.close();
+    if (last) {
+      controller.close();
+      session.controller = undefined;
+      clearSessionState();
+    }
+  } catch (err) {
+    if (message) clean(message);
     session.controller = undefined;
-    session.state = undefined;
-    session.aad = undefined;
-    post(client, 'DECRYPTION_FINISHED');
-    return;
+    clearSessionState();
+    throw err;
   }
 
-  post(client, 'DECRYPTION_CONTINUE');
+  post(client, last ? 'DECRYPTION_FINISHED' : 'DECRYPTION_CONTINUE');
 }
 
 function failDecryption(client: Client, reply: SwReply): void {

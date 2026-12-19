@@ -1159,21 +1159,38 @@ describe('FIPS 204 HashML-DSA-87 (SHA-512) streaming digital signatures', () => 
     const sig = dsFinalSign(signer);
     expect(signer.finalized).toBe(true);
     expect(isAllZero(signer.secretKey)).toBe(true);
+    expect(() => signer.hasher.update(new Uint8Array(1))).toThrow();
     expect(() => dsUpdate(signer, encoder.encode('again'))).toThrow();
     expect(() => dsFinalSign(signer)).toThrow();
 
     dsUpdate(verifier, encoder.encode('once'));
     expect(dsFinalVerify(verifier, sig)).toBe(true);
     expect(verifier.finalized).toBe(true);
+    expect(() => verifier.hasher.update(new Uint8Array(1))).toThrow();
     expect(() => dsUpdate(verifier, encoder.encode('again'))).toThrow();
     expect(() => dsFinalVerify(verifier, sig)).toThrow();
 
     const aborted = dsInitSign(dsSk, { context: dsContext });
+    dsUpdate(aborted, encoder.encode('partial stream before cancel'));
+    expect(isAllZero(aborted.secretKey)).toBe(false);
+    expect(() => aborted.hasher.update(new Uint8Array(0))).not.toThrow();
     dsDestroy(aborted);
     dsDestroy(aborted);
     expect(aborted.finalized).toBe(true);
     expect(isAllZero(aborted.secretKey)).toBe(true);
+    expect(() => aborted.hasher.update(new Uint8Array(1))).toThrow();
     expect(() => dsUpdate(aborted, new Uint8Array(1))).toThrow();
+    expect(() => dsFinalSign(aborted)).toThrow();
+
+    const abortedVerify = dsInitVerify(dsPk, { context: dsContext });
+    dsUpdate(abortedVerify, encoder.encode('partial verify stream'));
+    expect(() => abortedVerify.hasher.update(new Uint8Array(0))).not.toThrow();
+    dsDestroy(abortedVerify);
+    dsDestroy(abortedVerify);
+    expect(abortedVerify.finalized).toBe(true);
+    expect(() => abortedVerify.hasher.update(new Uint8Array(1))).toThrow();
+    expect(() => dsUpdate(abortedVerify, new Uint8Array(1))).toThrow();
+    expect(() => dsFinalVerify(abortedVerify, sig)).toThrow();
   });
 
   test('dsStripSignature extracts trailing signature cleanly and Encrypt-then-Sign roundtrips with secretstream', () => {
