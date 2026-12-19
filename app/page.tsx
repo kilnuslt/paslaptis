@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { MoveDownIcon, MoveUpIcon } from 'lucide-react';
+import { div } from 'motion/react-m';
 import DecryptionTab from '@/components/decryption-tab';
 import EncryptionTab from '@/components/encryption-tab';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -25,6 +26,13 @@ export default function Home() {
         .catch((err) => console.error('SW registration failed:', err));
     }
   }, []);
+
+  if (!isSwSupported)
+    return (
+      <div className="text-center text-muted-foreground">
+        Your browser is not supported, use last version of Chrome of Firefox
+      </div>
+    );
 
   return (
     <div>

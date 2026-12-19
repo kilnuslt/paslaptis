@@ -2,7 +2,14 @@ import './dom-setup';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { CHUNK_SIZE } from '@/lib/constants';
-import { generateAsymmetricKeys, validateRemotePublicKey, validateSecretKey } from '@/lib/crypto';
+import {
+  generateAsymmetricKeys,
+  generateSigningKeys,
+  validateRemotePublicKey,
+  validateSecretKey,
+  validateSigningPublicKey,
+  validateSigningSecretKey,
+} from '@/lib/crypto';
 import { useEncryptionFlow } from '@/lib/hooks/use-encryption-flow';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
 import { formatKeyToPem, PEM_MIME_TYPE } from '@/lib/utils';
@@ -29,6 +36,8 @@ import type { MockServiceWorkerHarness } from './helpers/tab-test-utils';
 
 const VALID_PASSWORD = 'correct-horse-battery-staple!';
 const { publicKey: VALID_PUBLIC_KEY, secretKey: VALID_SECRET_KEY } = generateAsymmetricKeys();
+const { publicKey: VALID_SIGNING_PUBLIC_KEY, secretKey: VALID_SIGNING_SECRET_KEY } =
+  generateSigningKeys();
 
 let sw: MockServiceWorkerHarness;
 let openMock: ReturnType<typeof mockWindowOpen>;
@@ -1083,5 +1092,207 @@ describe('EncryptionTab — Error handling, retries, guards & unmount cleanup', 
 
     expect(screen.getByRole('button', { name: 'Generate' })).toBeTruthy();
     expect(screen.getByRole('textbox', { name: "Recipient's public key" })).toBeTruthy();
+  });
+});
+
+describe('EncryptionTab — Optional Digital Signature (EtKeySectionDs)', () => {
+  test('toggles optional signing, validates ML-DSA-87 private key (raw & PEM), supports file load, visibility, and Clear', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container);
+    await act(async () => {
+      await loadPasswordEvaluator();
+    });
+
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    setInputValue(passwordInput, VALID_PASSWORD);
+    const nextBtn = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(false);
+
+    // Signing is disabled by default
+    const dsCheckbox = screen.getByRole('checkbox', { name: /Sign with digital signature/i });
+    expect(dsCheckbox.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByLabelText('Your signing private key')).toBeNull();
+
+    // Enabling signing disables Next until a valid ML-DSA-87 private key is provided
+    fireEvent.click(dsCheckbox);
+    expect(useEncryptionStore.getState().signingEnabled).toBe(true);
+    expect(nextBtn.disabled).toBe(true);
+
+    const signingInput = screen.getByLabelText('Your signing private key') as HTMLInputElement;
+    expect(signingInput.type).toBe('password');
+
+    // Rejects invalid string, KEM secret key, and signing public key
+    setInputValue(signingInput, 'not-a-valid-signing-key');
+    expect(signingInput.getAttribute('aria-invalid')).toBe('true');
+    expect(
+      screen.getByText(
+        'Invalid signing private key. Paste a valid ML-DSA-87 private key or load a .pem file.',
+      ),
+    ).toBeTruthy();
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(signingInput, VALID_SECRET_KEY);
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(signingInput, VALID_SIGNING_PUBLIC_KEY);
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(signingInput, formatKeyToPem(VALID_SIGNING_SECRET_KEY, 'signingPublic'));
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(signingInput, formatKeyToPem(VALID_SIGNING_SECRET_KEY, 'private'));
+    expect(nextBtn.disabled).toBe(true);
+
+    // Accepts PEM signing private key and normalizes to Base64
+    setInputValue(signingInput, formatKeyToPem(VALID_SIGNING_SECRET_KEY, 'signingPrivate'));
+    expect(useEncryptionStore.getState().signingSecretKey).toBe(VALID_SIGNING_SECRET_KEY);
+    expect(signingInput.getAttribute('aria-invalid')).toBe('false');
+    expect(screen.getByText('Valid ML-DSA-87 private key')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
+
+    // Show/hide visibility toggle
+    fireEvent.click(screen.getByRole('button', { name: 'Show signing private key' }));
+    expect(signingInput.type).toBe('text');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide signing private key' }));
+    expect(signingInput.type).toBe('password');
+
+    // File upload: enforces 10KB cap, handles unreadable file, accepts valid PEM file (~6.7KB)
+    const fileInput = container.querySelector('#signing-secret-key-input-file') as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    const clickSpy = mock(() => {});
+    fileInput.click = clickSpy;
+    fireEvent.click(screen.getByRole('button', { name: 'Load signing private key from file' }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    selectFilesInInput(fileInput, [createFile('huge.pem', 'A'.repeat(10_001))]);
+    await waitFor(() => {
+      expect(screen.getByText('Key file is too large (max 10KB).')).toBeTruthy();
+    });
+
+    selectFilesInInput(fileInput, [createFailingFile('broken.pem', 128, new Error('IO error'))]);
+    await waitFor(() => {
+      expect(screen.getByText('Could not read the selected key file.')).toBeTruthy();
+    });
+
+    const validPemFile = createFile(
+      'signing-key.private.pem',
+      formatKeyToPem(VALID_SIGNING_SECRET_KEY, 'signingPrivate'),
+    );
+    expect(validPemFile.size).toBeGreaterThan(5000);
+    expect(validPemFile.size).toBeLessThan(10_000);
+    selectFilesInInput(fileInput, [validPemFile]);
+    await waitFor(() => {
+      expect(screen.getByText('Valid ML-DSA-87 private key')).toBeTruthy();
+    });
+
+    // Clear button resets key and disables Next
+    fireEvent.click(screen.getByRole('button', { name: 'Clear signing private key' }));
+    expect(useEncryptionStore.getState().signingSecretKey).toBe('');
+    expect(nextBtn.disabled).toBe(true);
+
+    // Unchecking signing re-enables Next without requiring a signing key
+    fireEvent.click(dsCheckbox);
+    expect(useEncryptionStore.getState().signingEnabled).toBe(false);
+    expect(nextBtn.disabled).toBe(false);
+  });
+
+  test('generates ML-DSA-87 signing key pair, populates signing secret key, copies, and downloads PEM files', async () => {
+    const downloadsMock = mockBlobDownloads();
+    try {
+      const { container } = render(<EncryptionTab />);
+      advanceToKeyStep(container);
+      await act(async () => {
+        await loadPasswordEvaluator();
+      });
+
+      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, VALID_PASSWORD);
+      fireEvent.click(screen.getByRole('checkbox', { name: /Sign with digital signature/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Generate signing keys' }));
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Generate signing key pair' }));
+      });
+
+      const pubInput = container.querySelector('#generatedSigningPublicKey') as HTMLInputElement;
+      const privInput = container.querySelector('#generatedSigningPrivateKey') as HTMLInputElement;
+      expect(validateSigningPublicKey(pubInput.value)).toBeDefined();
+      const parsedPriv = validateSigningSecretKey(privInput.value);
+      expect(parsedPriv).toBeDefined();
+      parsedPriv?.fill(0);
+      expect(useEncryptionStore.getState().signingSecretKey).toBe(privInput.value);
+      expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+
+      fireEvent.click(pubInput);
+      fireEvent.click(privInput);
+      expect(clipboardMock.written).toEqual([pubInput.value, privInput.value]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download signing public key' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download signing private key' }));
+      expect(downloadsMock.downloads).toHaveLength(2);
+      expect(downloadsMock.downloads[0]!.filename).toBe('signing-key.public.pem');
+      expect(downloadsMock.downloads[0]!.blob.type).toBe(PEM_MIME_TYPE);
+      expect(await downloadsMock.downloads[0]!.blob.text()).toBe(
+        formatKeyToPem(pubInput.value, 'signingPublic'),
+      );
+      expect(downloadsMock.downloads[1]!.filename).toBe('signing-key.private.pem');
+      expect(await downloadsMock.downloads[1]!.blob.text()).toBe(
+        formatKeyToPem(privInput.value, 'signingPrivate'),
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close signing key generation' }));
+      const cardEl = screen
+        .getByText('Signing key pair generation')
+        .closest('[aria-hidden]') as HTMLElement;
+      expect(cardEl.hidden).toBe(true);
+    } finally {
+      downloadsMock.restore();
+    }
+  });
+
+  test('passes signingSecretKey to SW for signed encryption, handles INVALID_SIGNING_SECRET_KEY, and resets on completion', async () => {
+    const { container } = render(<EncryptionTab />);
+    advanceToKeyStep(container, [createFile('signed.txt', 'signed payload')]);
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    setInputValue(getPublicKeyInput(), VALID_PUBLIC_KEY);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Sign with digital signature/i }));
+    setInputValue(
+      screen.getByLabelText('Your signing private key') as HTMLInputElement,
+      VALID_SIGNING_SECRET_KEY,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(screen.getByText('Digital signature (ML-DSA-87 + SHA-512)')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION');
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+
+    const init = await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION');
+    expect(init.command.remotePublicKey).toBe(VALID_PUBLIC_KEY);
+    expect(init.command.signingSecretKey).toBe(VALID_SIGNING_SECRET_KEY);
+
+    // Handle INVALID_SIGNING_SECRET_KEY and retry
+    sw.dispatchReply('INVALID_SIGNING_SECRET_KEY');
+    expect(screen.getByText('Your signing private key is invalid.')).toBeTruthy();
+
+    const offsetBeforeRetry = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry encryption' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION', offsetBeforeRetry);
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION', offsetBeforeRetry);
+    sw.dispatchReply('ENCRYPTION_FINISHED');
+
+    expect(screen.getByText('Encryption complete')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Share your public signing key so the recipient can verify your digital signature.',
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt more files' }));
+    expect(useEncryptionStore.getState().signingEnabled).toBe(false);
+    expect(useEncryptionStore.getState().signingSecretKey).toBe('');
   });
 });

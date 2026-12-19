@@ -1,11 +1,12 @@
 import { formatFileSize } from '@ui-sdk/core/file-input';
-import { FileIcon, KeyRoundIcon, LockIcon } from 'lucide-react';
+import { FileIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon } from 'lucide-react';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
 import { toEncryptedFilename } from '@/lib/utils';
 
 export default function EtDownloadSectionReview() {
   const files = useFileStore((s) => s.files);
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
+  const signingEnabled = useEncryptionStore((s) => s.signingEnabled);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
 
@@ -20,18 +21,26 @@ export default function EtDownloadSectionReview() {
         </span>
       </div>
 
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {encryptionMethod === 'publicKey' ? (
-          <>
-            <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Public key encryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
-          </>
-        ) : (
-          <>
-            <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Password-based encryption (Argon2id + XChaCha20-Poly1305)</span>
-          </>
-        )}
+      <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2">
+          {encryptionMethod === 'publicKey' ? (
+            <>
+              <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Public key encryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
+            </>
+          ) : (
+            <>
+              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Password-based encryption (Argon2id + XChaCha20-Poly1305)</span>
+            </>
+          )}
+        </div>
+        {signingEnabled ? (
+          <div className="flex items-center gap-2">
+            <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Digital signature (ML-DSA-87 + SHA-512)</span>
+          </div>
+        ) : null}
       </div>
 
       <ul

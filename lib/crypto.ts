@@ -84,7 +84,7 @@ export function generateSigningKeys() {
 }
 
 export function validateSigningPublicKey(publicKeyInput: string) {
-  const publicKeyB64 = extractKeyBase64(publicKeyInput, 'public');
+  const publicKeyB64 = extractKeyBase64(publicKeyInput, 'signingPublic');
   if (!publicKeyB64) return undefined;
 
   try {
@@ -96,7 +96,7 @@ export function validateSigningPublicKey(publicKeyInput: string) {
 }
 
 export function validateSigningSecretKey(secretKeyInput: string) {
-  const secretKeyB64 = extractKeyBase64(secretKeyInput, 'private');
+  const secretKeyB64 = extractKeyBase64(secretKeyInput, 'signingPrivate');
   if (!secretKeyB64) return undefined;
 
   try {

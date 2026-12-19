@@ -16,6 +16,7 @@ interface EncryptionRun {
   method: EncryptionMethod;
   password: string;
   publicKey: string;
+  signingSecretKey?: string;
   fileIndex: number;
   offset: number;
   cancelled: boolean;
@@ -95,6 +96,9 @@ export function useEncryptionFlow() {
           {
             cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
             remotePublicKey: run.publicKey,
+            ...(run.signingSecretKey !== undefined
+              ? { signingSecretKey: run.signingSecretKey }
+              : {}),
             chunk,
             last,
           },
@@ -108,6 +112,7 @@ export function useEncryptionFlow() {
         {
           cmd: 'INIT_SYMMETRIC_ENCRYPTION',
           password: run.password,
+          ...(run.signingSecretKey !== undefined ? { signingSecretKey: run.signingSecretKey } : {}),
           chunk,
           last,
         },
@@ -201,7 +206,13 @@ export function useEncryptionFlow() {
     if (runRef.current && !runRef.current.cancelled) return;
 
     const currentFiles = useFileStore.getState().files;
-    const { encryptionMethod: method, password, publicKey } = useEncryptionStore.getState();
+    const {
+      encryptionMethod: method,
+      password,
+      publicKey,
+      signingEnabled,
+      signingSecretKey,
+    } = useEncryptionStore.getState();
 
     if (currentFiles.length === 0) {
       setStatus({
@@ -231,6 +242,18 @@ export function useEncryptionFlow() {
       return;
     }
 
+    const trimmedSigningKey = signingSecretKey.trim();
+    const resolvedSigningKey =
+      extractKeyBase64(trimmedSigningKey, 'signingPrivate') ?? trimmedSigningKey;
+    if (signingEnabled && !trimmedSigningKey) {
+      setStatus({
+        phase: 'error',
+        message: 'Enter your signing private key before encrypting.',
+        returnToKeys: true,
+      });
+      return;
+    }
+
     clearNextFileTimer();
     runIdRef.current += 1;
     const run: EncryptionRun = {
@@ -239,6 +262,7 @@ export function useEncryptionFlow() {
       method,
       password,
       publicKey: resolvedPublicKey,
+      signingSecretKey: signingEnabled ? resolvedSigningKey : undefined,
       fileIndex: 0,
       offset: 0,
       cancelled: false,

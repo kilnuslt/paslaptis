@@ -15,6 +15,9 @@ export default function DtDownloadSectionCompleted({
   status: DecryptionDownloadStatus;
   setStep: Dispatch<SetStateAction<number>>;
 }) {
+  const isSigned = useDecryptionStore((s) => s.isSigned);
+  const signatureVerified = useDecryptionStore((s) => s.signatureVerified);
+
   if (status.phase !== 'completed') return null;
 
   return (
@@ -28,6 +31,13 @@ export default function DtDownloadSectionCompleted({
               ? 'Your decrypted file has been downloaded.'
               : `All ${status.decryptedCount} decrypted files have been downloaded.`}
           </p>
+          {isSigned ? (
+            <p className="mt-1">
+              {signatureVerified
+                ? 'Author digital signature was verified.'
+                : 'Digital signature verification was skipped.'}
+            </p>
+          ) : null}
         </AlertDescription>
       </Alert>
 

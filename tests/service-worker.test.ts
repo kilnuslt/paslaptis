@@ -2532,7 +2532,7 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
       }),
     ).toBe(false);
 
-    const signingPrivatePem = formatKeyToPem(signerKeys.secretKey, 'private');
+    const signingPrivatePem = formatKeyToPem(signerKeys.secretKey, 'signingPrivate');
     const signedAsymMulti = await encryptAsymmetricFlow(
       client,
       formatKeyToPem(recipientKeys.publicKey, 'public'),
@@ -2578,7 +2578,7 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
       }),
     ).toBe(true);
 
-    const signingPublicPem = formatKeyToPem(signerKeys.publicKey, 'public');
+    const signingPublicPem = formatKeyToPem(signerKeys.publicKey, 'signingPublic');
 
     const symVerifyReplies = await verifySignatureFlow(
       client,
@@ -2749,7 +2749,8 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
       new Uint8Array(ml_dsa87.lengths.publicKey! + 1).toBase64(),
       recipientKeys.publicKey,
       signerKeys.secretKey,
-      formatKeyToPem(signerKeys.publicKey, 'private'),
+      formatKeyToPem(signerKeys.publicKey, 'signingPrivate'),
+      formatKeyToPem(signerKeys.publicKey, 'public'),
     ];
     for (const badPk of badPublicKeys) {
       expect(await verifySignatureFlow(client, badPk, sig, [payload])).toEqual([
@@ -2848,7 +2849,8 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
       new Uint8Array(ml_dsa87.lengths.secretKey!).fill(0xff).toBase64(),
       recipientKeys.secretKey,
       signerKeys.publicKey,
-      formatKeyToPem(signerKeys.secretKey, 'public'),
+      formatKeyToPem(signerKeys.secretKey, 'signingPublic'),
+      formatKeyToPem(signerKeys.secretKey, 'private'),
     ];
 
     for (const badSk of badSigningSecretKeys) {
@@ -2879,7 +2881,7 @@ describe('Digital signatures (Encrypt-then-Sign with FIPS 204 HashML-DSA-87 + SH
         await sendCommand(client, {
           cmd: 'INIT_SYMMETRIC_ENCRYPTION',
           password: SYM_PASSWORD,
-          signingSecretKey: formatKeyToPem(signerKeys.secretKey, 'public'),
+          signingSecretKey: formatKeyToPem(signerKeys.secretKey, 'signingPublic'),
           chunk: SINGLE_PLAIN,
           last: true,
         })

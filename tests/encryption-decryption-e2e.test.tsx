@@ -1,7 +1,7 @@
 import './dom-setup';
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
-import { generateAsymmetricKeys } from '@/lib/crypto';
+import { generateAsymmetricKeys, generateSigningKeys } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { formatKeyToPem, PEM_MIME_TYPE } from '@/lib/utils';
 import {
@@ -517,5 +517,225 @@ describe('End-to-end EncryptionTab <-> DecryptionTab with real Service Worker', 
       { timeout: 10_000 },
     );
     expect(screen.queryByRole('heading', { level: 2, name: 'Review' })).toBeNull();
+  }, 30_000);
+
+  test('roundtrips password-encrypted digitally signed file with verification, wrong-signer rejection, and Ignore bypass', async () => {
+    const downloadsMock = mockBlobDownloads();
+    const otherSigner = generateSigningKeys();
+    const password = 'signed-password-roundtrip-2026!';
+    const payload = new TextEncoder().encode('Signed confidential memo.');
+
+    try {
+      // 1. Encrypt and sign using generated signing key pair
+      const { container: encContainer } = render(<EncryptionTab />);
+      selectFilesInInput(encContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+        createFile('memo.txt', payload),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
+      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, password);
+
+      fireEvent.click(screen.getByRole('checkbox', { name: /Sign with digital signature/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'Generate signing keys' }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Generate signing key pair' }));
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download signing public key' }));
+      expect(downloadsMock.downloads).toHaveLength(1);
+      const signingPublicPem = await downloadsMock.downloads[0]!.blob.text();
+      expect(signingPublicPem.startsWith('-----BEGIN PASLAPTIS SIGNING PUBLIC KEY-----\n')).toBe(
+        true,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByText('Digital signature (ML-DSA-87 + SHA-512)')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+      await waitFor(
+        () => {
+          expect(screen.getByText('Encryption complete')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+
+      const [encrypted] = await bridge.collectDownloads();
+      expect(encrypted!.filename).toBe('memo.pslpts');
+
+      // 2. Decrypt with wrong signing public key -> rejected, then with matching PEM -> verified & decrypted
+      cleanup();
+      resetAllStores();
+
+      const { container: decContainer } = render(<DecryptionTab />);
+      selectFilesInInput(decContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+        createFile(encrypted!.filename, encrypted!.bytes),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 2, name: 'Enter password' })).toBeTruthy();
+      });
+
+      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, password);
+      setInputValue(
+        screen.getByLabelText("Author's signing public key") as HTMLInputElement,
+        otherSigner.publicKey,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+      await waitFor(
+        () => {
+          expect(
+            screen.getByText(
+              'Signature verification failed. This file may have been modified or signed with a different key.',
+            ),
+          ).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+
+      // Load matching signing public key PEM
+      const dsFileInput = decContainer.querySelector(
+        '#dec-signing-public-key-input-file',
+      ) as HTMLInputElement;
+      selectFilesInInput(dsFileInput, [createFile('signing-key.public.pem', signingPublicPem)]);
+      await waitFor(() => {
+        expect(screen.getByText('Valid ML-DSA-87 public key')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      await waitFor(
+        () => {
+          expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+      expect(screen.getByText('Digital signature verified (ML-DSA-87 + SHA-512)')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+      await waitFor(
+        () => {
+          expect(screen.getByText('Decryption complete')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+      const [decryptedVerified] = await bridge.collectDownloads();
+      expect(decryptedVerified!.filename).toBe('memo.txt');
+      expect(decryptedVerified!.bytes).toEqual(payload);
+
+      // 3. Decrypt same signed file using Ignore button (no signing public key required)
+      cleanup();
+      resetAllStores();
+
+      const { container: decIgnore } = render(<DecryptionTab />);
+      selectFilesInInput(decIgnore.querySelector('input[type="file"]') as HTMLInputElement, [
+        createFile(encrypted!.filename, encrypted!.bytes),
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 2, name: 'Enter password' })).toBeTruthy();
+      });
+
+      setInputValue(screen.getByLabelText('Password') as HTMLInputElement, password);
+      fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+      await waitFor(
+        () => {
+          expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+      expect(screen.getByText('Digital signature ignored (author not verified)')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+      await waitFor(
+        () => {
+          expect(screen.getByText('Decryption complete')).toBeTruthy();
+        },
+        { timeout: 10_000 },
+      );
+      const [decryptedIgnored] = await bridge.collectDownloads();
+      expect(decryptedIgnored!.filename).toBe('memo.txt');
+      expect(decryptedIgnored!.bytes).toEqual(payload);
+    } finally {
+      downloadsMock.restore();
+    }
+  }, 30_000);
+
+  test('roundtrips asymmetric digitally signed file end-to-end', async () => {
+    const recipientKeys = generateAsymmetricKeys();
+    const authorKeys = generateSigningKeys();
+    const payload = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+
+    const { container: encContainer } = render(<EncryptionTab />);
+    selectFilesInInput(encContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+      createFile('release.bin', payload),
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start encryption' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Public key/i }));
+    setInputValue(
+      screen.getByLabelText("Recipient's public key") as HTMLInputElement,
+      recipientKeys.publicKey,
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: /Sign with digital signature/i }));
+    setInputValue(
+      screen.getByLabelText('Your signing private key') as HTMLInputElement,
+      formatKeyToPem(authorKeys.secretKey, 'signingPrivate'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Encrypt and download' }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByText('Encryption complete')).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+    const [encrypted] = await bridge.collectDownloads();
+    expect(encrypted!.filename).toBe('release.pslpts');
+
+    cleanup();
+    resetAllStores();
+
+    const { container: decContainer } = render(<DecryptionTab />);
+    selectFilesInInput(decContainer.querySelector('input[type="file"]') as HTMLInputElement, [
+      createFile(encrypted!.filename, encrypted!.bytes),
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Enter private key' })).toBeTruthy();
+    });
+
+    setInputValue(
+      screen.getByLabelText('Your private key') as HTMLInputElement,
+      recipientKeys.secretKey,
+    );
+    setInputValue(
+      screen.getByLabelText("Author's signing public key") as HTMLInputElement,
+      authorKeys.publicKey,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+    expect(screen.getByText('Digital signature verified (ML-DSA-87 + SHA-512)')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+    await waitFor(
+      () => {
+        expect(screen.getByText('Decryption complete')).toBeTruthy();
+      },
+      { timeout: 10_000 },
+    );
+
+    const [decrypted] = await bridge.collectDownloads();
+    expect(decrypted!.filename).toBe('release.bin');
+    expect(decrypted!.bytes).toEqual(payload);
   }, 30_000);
 });

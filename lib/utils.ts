@@ -152,6 +152,8 @@ export const PEM_LINE_LENGTH = 64;
 export const PEM_LABELS = {
   public: 'PUBLIC KEY',
   private: 'PRIVATE KEY',
+  signingPublic: 'PASLAPTIS SIGNING PUBLIC KEY',
+  signingPrivate: 'PASLAPTIS SIGNING PRIVATE KEY',
 } as const;
 
 export type PemKeyType = keyof typeof PEM_LABELS;
@@ -166,11 +168,13 @@ export interface ParsedPemKey {
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const PEM_BOUNDARY_HINT = /-----(?:BEGIN|END)\s/;
 const PEM_BLOCK_PATTERN =
-  /^\uFEFF?\s*-----BEGIN (PUBLIC KEY|PRIVATE KEY)-----([\s\S]*?)-----END (PUBLIC KEY|PRIVATE KEY)-----\s*$/;
+  /^\uFEFF?\s*-----BEGIN (PUBLIC KEY|PRIVATE KEY|PASLAPTIS SIGNING PUBLIC KEY|PASLAPTIS SIGNING PRIVATE KEY)-----([\s\S]*?)-----END (PUBLIC KEY|PRIVATE KEY|PASLAPTIS SIGNING PUBLIC KEY|PASLAPTIS SIGNING PRIVATE KEY)-----\s*$/;
 
 const LABEL_TO_TYPE: Record<PemLabel, PemKeyType> = {
   'PUBLIC KEY': 'public',
   'PRIVATE KEY': 'private',
+  'PASLAPTIS SIGNING PUBLIC KEY': 'signingPublic',
+  'PASLAPTIS SIGNING PRIVATE KEY': 'signingPrivate',
 };
 
 function normalizeBase64(raw: string): string | undefined {

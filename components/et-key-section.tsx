@@ -1,13 +1,16 @@
 'use client';
 
+import { useMemo } from 'react';
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio';
 import { KeyRoundIcon, LockIcon } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
 import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore, type EncryptionMethod } from '@/lib/store';
 import { cn } from '@/lib/utils';
+import EtKeySectionDs, { isValidSigningSecretKeyFormat } from './et-key-section-ds';
 import EtKeySectionPassword from './et-key-section-password';
 import EtKeySectionPublic from './et-key-section-public';
+import SharedNavigationButtons from './shared-navigation-buttons';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 
 const ENCRYPTION_METHODS: ReadonlyArray<{
@@ -36,15 +39,42 @@ export default function EtKeySection({
 }) {
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
   const setEncryptionMethod = useEncryptionStore((s) => s.setEncryptionMethod);
+  const password = useEncryptionStore((s) => s.password);
+  const publicKey = useEncryptionStore((s) => s.publicKey);
+  const signingEnabled = useEncryptionStore((s) => s.signingEnabled);
+  const signingSecretKey = useEncryptionStore((s) => s.signingSecretKey);
+
+  const isPrimaryValid = useMemo(() => {
+    if (encryptionMethod === 'passwordKey') {
+      return password.length >= MIN_PASSWORD_LENGTH;
+    }
+    return publicKey.length > 0 && Boolean(validateRemotePublicKey(publicKey));
+  }, [encryptionMethod, password, publicKey]);
+
+  const isSigningValid = useMemo(
+    () => !signingEnabled || isValidSigningSecretKeyFormat(signingSecretKey),
+    [signingEnabled, signingSecretKey],
+  );
+
+  const canProceed = isPrimaryValid && isSigningValid;
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        const { encryptionMethod: method, password, publicKey } = useEncryptionStore.getState();
+        const {
+          encryptionMethod: method,
+          password: currentPassword,
+          publicKey: currentPublicKey,
+          signingEnabled: currentSigningEnabled,
+          signingSecretKey: currentSigningKey,
+        } = useEncryptionStore.getState();
         if (method === 'passwordKey') {
-          if (password.length < MIN_PASSWORD_LENGTH) return;
-        } else if (!publicKey.length || !validateRemotePublicKey(publicKey)) {
+          if (currentPassword.length < MIN_PASSWORD_LENGTH) return;
+        } else if (!currentPublicKey.length || !validateRemotePublicKey(currentPublicKey)) {
+          return;
+        }
+        if (currentSigningEnabled && !isValidSigningSecretKeyFormat(currentSigningKey)) {
           return;
         }
         handleNext();
@@ -69,7 +99,7 @@ export default function EtKeySection({
                   'flex cursor-pointer items-start gap-3 rounded-lg border border-input p-3 text-left transition-colors',
                   'hover:bg-muted/50',
                   'has-data-checked:border-primary has-data-checked:bg-primary/5',
-                  'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2  has-[:focus-visible]:ring-ring/50',
+                  'has-[:focus-visible]:border-ring has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/50',
                 )}
               >
                 <Radio
@@ -96,8 +126,10 @@ export default function EtKeySection({
             ))}
           </RadioGroup>
         </Field>
-        {encryptionMethod === 'passwordKey' && <EtKeySectionPassword handleBack={handleBack} />}
-        {encryptionMethod === 'publicKey' && <EtKeySectionPublic handleBack={handleBack} />}
+        {encryptionMethod === 'passwordKey' && <EtKeySectionPassword />}
+        {encryptionMethod === 'publicKey' && <EtKeySectionPublic />}
+        <EtKeySectionDs />
+        <SharedNavigationButtons back={handleBack} disabled={!canProceed} />
       </FieldGroup>
     </form>
   );

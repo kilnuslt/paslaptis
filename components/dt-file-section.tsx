@@ -46,8 +46,12 @@ export default function DtFileSection({ handleNext }: { handleNext: () => void }
           value={files}
           onValueChange={(value) => {
             cancelCheck();
-            useDecryptionStore.getState().setFileKind(null);
-            useDecryptionStore.getState().setDecryptedNames([]);
+            const store = useDecryptionStore.getState();
+            store.setFileKind(null);
+            store.setIsSigned(false);
+            store.setSignatureIgnored(false);
+            store.setSignatureVerified(false);
+            store.setDecryptedNames([]);
             setFiles(value);
           }}
         >

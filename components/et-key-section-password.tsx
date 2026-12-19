@@ -16,12 +16,11 @@ import {
   loadPasswordEvaluator,
   STRENGTH_LABELS,
 } from '@/lib/zxcvbn';
-import SharedNavigationButtons from './shared-navigation-buttons';
 import { Field, FieldDescription, FieldLabel } from './ui/field';
 import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-export default function EtKeySectionPassword({ handleBack }: { handleBack: () => void }) {
+export default function EtKeySectionPassword() {
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
 
   const password = useEncryptionStore((s) => s.password);
@@ -156,7 +155,6 @@ export default function EtKeySectionPassword({ handleBack }: { handleBack: () =>
           )}
         </div>
       </Field>
-      <SharedNavigationButtons back={handleBack} disabled={password.length < MIN_PASSWORD_LENGTH} />
     </>
   );
 }

@@ -17,8 +17,20 @@ export type CheckFilesStatus =
 
 export type TestDecryptionStatus =
   | { phase: 'idle' }
+  | {
+      phase: 'verifying';
+      fileIndex: number;
+      totalFiles: number;
+      fileName: string;
+      percent: number | null;
+    }
   | { phase: 'testing'; fileIndex: number; totalFiles: number; fileName: string }
-  | { phase: 'error'; message: string; fileName?: string; kind: 'credential' | 'file' };
+  | {
+      phase: 'error';
+      message: string;
+      fileName?: string;
+      kind: 'credential' | 'signature' | 'file';
+    };
 
 export type DecryptionDownloadStatus =
   | { phase: 'idle' }

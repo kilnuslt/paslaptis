@@ -61,6 +61,9 @@ export default function EtDownloadSection({
       case 'INVALID_REMOTE_PUBLIC_KEY':
         abortRun("The recipient's public key is invalid.", true);
         break;
+      case 'INVALID_SIGNING_SECRET_KEY':
+        abortRun('Your signing private key is invalid.', true);
+        break;
       case 'INVALID_PASSWORD':
         abortRun('The encryption password is invalid.', true);
         break;

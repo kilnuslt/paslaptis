@@ -4,13 +4,11 @@ import {
   FileInput,
   FileInputDropzone,
   FileInputItem,
-  FileInputItemRemove,
   FileInputList,
   FileInputTrigger,
-  formatFileSize,
 } from '@ui-sdk/react/file-input';
 import { cn } from 'cn';
-import { FileIcon, TrashIcon, RotateCcwIcon, FileSearchCorner, PaperclipIcon } from 'lucide-react';
+import { RotateCcwIcon, FileSearchCorner, PaperclipIcon } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { TRANSFORM_TRANSITION } from '@/lib/constants';
 import { useFileStore } from '@/lib/store';

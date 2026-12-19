@@ -4,12 +4,13 @@ import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-l
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
   CHUNK_SIZE,
+  DIGITAL_SIGNATURE_BYTES,
   FILE_PREFIX_BYTES,
   MIN_PASSWORD_LENGTH,
   STREAM_ABYTES,
   SYMMETRIC_FILE_HEADER_BYTES,
 } from '@/lib/constants';
-import { generateAsymmetricKeys } from '@/lib/crypto';
+import { generateAsymmetricKeys, generateSigningKeys } from '@/lib/crypto';
 import {
   useCheckFilesFlow,
   useDecryptionDownloadFlow,
@@ -38,6 +39,8 @@ import type { SwReply } from '@/types/sw.types';
 
 const VALID_PASSWORD = 'correct-horse-battery-staple!';
 const { publicKey: VALID_PUBLIC_KEY, secretKey: VALID_SECRET_KEY } = generateAsymmetricKeys();
+const { publicKey: VALID_SIGNING_PUBLIC_KEY, secretKey: VALID_SIGNING_SECRET_KEY } =
+  generateSigningKeys();
 const CIPHER_CHUNK_SPAN = CHUNK_SIZE + STREAM_ABYTES;
 
 let sw: MockServiceWorkerHarness;
@@ -1264,5 +1267,321 @@ describe('DecryptionTab — Step 2: Review & Download Flow (DtDownloadSection + 
 
     await new Promise((resolve) => setTimeout(resolve, 650));
     expect(sw.posted).toHaveLength(1);
+  });
+});
+
+describe('DecryptionTab — Digital Signature Verification & Ignore (DtKeySectionDs)', () => {
+  test('detects SIGNED_SYMMETRIC_FILE / SIGNED_ASYMMETRIC_FILE, enforces signed minimum size, and rejects mixed signed/unsigned batches', async () => {
+    // Signed symmetric file 1 byte too short (missing 1 byte of signature trailer)
+    const tooShort = buildSyntheticEncryptedFile({
+      name: 'short-signed.pslpts',
+      kind: 'symmetric',
+      signed: false,
+      payloadSize: STREAM_ABYTES + DIGITAL_SIGNATURE_BYTES - 1,
+    });
+    const { container } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [tooShort]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE');
+    sw.dispatchReply('SIGNED_SYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(screen.getByText('This file is not encrypted or is corrupted.')).toBeTruthy();
+    });
+
+    // Mixed signed and unsigned files rejected
+    cleanup();
+    resetAllStores();
+    sw.clearPosted();
+    const signedFile = buildSyntheticEncryptedFile({
+      name: 'signed.pslpts',
+      kind: 'symmetric',
+      signed: true,
+    });
+    const unsignedFile = buildSyntheticEncryptedFile({
+      name: 'unsigned.pslpts',
+      kind: 'symmetric',
+      signed: false,
+    });
+    const { container: c2 } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(c2), [signedFile, unsignedFile]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE', 0);
+    sw.dispatchReply('SIGNED_SYMMETRIC_FILE');
+    await sw.waitForCommand('CHECK_FILE', 1);
+    sw.dispatchReply('SYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Signed and unsigned files cannot be decrypted together.'),
+      ).toBeTruthy();
+    });
+    expect(useDecryptionStore.getState().isSigned).toBe(false);
+  });
+
+  test('renders DtKeySectionDs inside DtKeySection for signed files, validates signing public key, and supports Ignore/Verify toggle', async () => {
+    const signedFile = buildSyntheticEncryptedFile({
+      name: 'contract.pslpts',
+      kind: 'symmetric',
+      extension: 'pdf',
+      signed: true,
+    });
+    const { container } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [signedFile]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE');
+    sw.dispatchReply('SIGNED_SYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Enter password' })).toBeTruthy();
+    });
+    expect(useDecryptionStore.getState().isSigned).toBe(true);
+
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement;
+    const dsInput = screen.getByLabelText("Author's signing public key") as HTMLInputElement;
+    const nextBtn = screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement;
+
+    // Entering password alone keeps Next disabled while signature verification is active
+    setInputValue(passwordInput, VALID_PASSWORD);
+    expect(nextBtn.disabled).toBe(true);
+
+    // Invalid keys, KEM public key, and signing private key are rejected
+    setInputValue(dsInput, 'not-a-key');
+    expect(dsInput.getAttribute('aria-invalid')).toBe('true');
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(dsInput, VALID_PUBLIC_KEY);
+    expect(nextBtn.disabled).toBe(true);
+
+    setInputValue(dsInput, VALID_SIGNING_SECRET_KEY);
+    expect(nextBtn.disabled).toBe(true);
+
+    // Default PUBLIC KEY PEM label is rejected for signing public keys
+    setInputValue(dsInput, formatKeyToPem(VALID_SIGNING_PUBLIC_KEY, 'public'));
+    expect(nextBtn.disabled).toBe(true);
+
+    // Valid PEM signing public key enables Next
+    setInputValue(dsInput, formatKeyToPem(VALID_SIGNING_PUBLIC_KEY, 'signingPublic'));
+    expect(useDecryptionStore.getState().signingPublicKey).toBe(VALID_SIGNING_PUBLIC_KEY);
+    expect(screen.getByText('Valid ML-DSA-87 public key')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
+
+    // Clear button clears key and disables Next
+    fireEvent.click(screen.getByRole('button', { name: 'Clear signing public key' }));
+    expect(useDecryptionStore.getState().signingPublicKey).toBe('');
+    expect(nextBtn.disabled).toBe(true);
+
+    // Load signing public key from .pem file
+    const dsFileInput = container.querySelector(
+      '#dec-signing-public-key-input-file',
+    ) as HTMLInputElement;
+    selectFilesInInput(dsFileInput, [createFile('too-big.pem', 'A'.repeat(10_001))]);
+    await waitFor(() => {
+      expect(screen.getByText('Key file is too large (max 10KB).')).toBeTruthy();
+    });
+
+    selectFilesInInput(dsFileInput, [
+      createFile('author.public.pem', formatKeyToPem(VALID_SIGNING_PUBLIC_KEY, 'signingPublic')),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Valid ML-DSA-87 public key')).toBeTruthy();
+    });
+    expect(nextBtn.disabled).toBe(false);
+
+    // Clicking Ignore dismisses DS input and enables traditional decryption without signing key
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    expect(useDecryptionStore.getState().signatureIgnored).toBe(true);
+    expect(screen.queryByLabelText("Author's signing public key")).toBeNull();
+    expect(screen.getByText('Digital signature ignored')).toBeTruthy();
+    expect(nextBtn.disabled).toBe(false);
+
+    // Clicking Verify restores signing public key input
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    expect(useDecryptionStore.getState().signatureIgnored).toBe(false);
+    expect(screen.getByLabelText("Author's signing public key")).toBeTruthy();
+  });
+
+  test('verifies signature before testing decryption, handles SIGNATURE_INVALID, and strips signature trailer during test & download', async () => {
+    const payloadSize = STREAM_ABYTES + 64;
+    const signedFile = buildSyntheticEncryptedFile({
+      name: 'memo.pslpts',
+      kind: 'asymmetric',
+      extension: 'txt',
+      payloadSize,
+      signed: true,
+    });
+    const expectedSignedPayloadLen = ASYMMETRIC_FILE_HEADER_BYTES + payloadSize;
+    expect(signedFile.size).toBe(expectedSignedPayloadLen + DIGITAL_SIGNATURE_BYTES);
+
+    const { container } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [signedFile]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE');
+    sw.dispatchReply('SIGNED_ASYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Enter private key' })).toBeTruthy();
+    });
+
+    setInputValue(screen.getByLabelText('Your private key') as HTMLInputElement, VALID_SECRET_KEY);
+    setInputValue(
+      screen.getByLabelText("Author's signing public key") as HTMLInputElement,
+      VALID_SIGNING_PUBLIC_KEY,
+    );
+
+    let offset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    // First command MUST be INIT_SIGNATURE_VERIFICATION with exact signature & signed payload slices
+    const verifyCmd = await sw.waitForCommand('INIT_SIGNATURE_VERIFICATION', offset);
+    expect(verifyCmd.command.signingPublicKey).toBe(VALID_SIGNING_PUBLIC_KEY);
+    expect((verifyCmd.command.signature as ArrayBuffer).byteLength).toBe(DIGITAL_SIGNATURE_BYTES);
+    expect((verifyCmd.command.chunk as ArrayBuffer).byteLength).toBe(expectedSignedPayloadLen);
+    expect(verifyCmd.command.last).toBe(true);
+    expect(screen.getByRole('button', { name: 'Verifying signature…' })).toBeTruthy();
+
+    // SIGNATURE_INVALID error shows inline in DtKeySectionDs
+    sw.dispatchReply('SIGNATURE_INVALID');
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Signature verification failed. This file may have been modified or signed with a different key.',
+        ),
+      ).toBeTruthy();
+    });
+
+    // Retry and succeed verification -> proceeds to TEST_ASYMMETRIC_DECRYPTION with signature stripped!
+    offset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await sw.waitForCommand('INIT_SIGNATURE_VERIFICATION', offset);
+    sw.dispatchReply('SIGNATURE_VERIFIED');
+
+    const testCmd = await sw.waitForCommand('TEST_ASYMMETRIC_DECRYPTION', offset);
+    expect((testCmd.command.chunk as ArrayBuffer).byteLength).toBe(payloadSize);
+    expect(testCmd.command.last).toBe(true);
+
+    sw.dispatchReply('DECRYPTION_TEST_PASSED');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+    });
+    expect(screen.getByText('Digital signature verified (ML-DSA-87 + SHA-512)')).toBeTruthy();
+
+    // Download also strips the trailing signature from INIT_ASYMMETRIC_DECRYPTION
+    offset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_DECRYPTION', offset);
+    sw.dispatchReply('FILE_PREPARED_DECRYPTION');
+
+    const initDec = await sw.waitForCommand('INIT_ASYMMETRIC_DECRYPTION', offset);
+    expect((initDec.command.chunk as ArrayBuffer).byteLength).toBe(payloadSize);
+    expect(initDec.command.last).toBe(true);
+
+    sw.dispatchReply('DECRYPTION_FINISHED');
+    expect(screen.getByText('Decryption complete')).toBeTruthy();
+    expect(screen.getByText('Author digital signature was verified.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Decrypt more files' }));
+    expect(useDecryptionStore.getState().isSigned).toBe(false);
+    expect(useDecryptionStore.getState().signatureVerified).toBe(false);
+    expect(useDecryptionStore.getState().signingPublicKey).toBe('');
+  });
+
+  test('Ignore button skips INIT_SIGNATURE_VERIFICATION and goes straight through traditional decryption with signature stripped', async () => {
+    const payloadSize = STREAM_ABYTES + 48;
+    const signedFile = buildSyntheticEncryptedFile({
+      name: 'ignored.pslpts',
+      kind: 'symmetric',
+      extension: 'txt',
+      payloadSize,
+      signed: true,
+    });
+
+    const { container } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [signedFile]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE');
+    sw.dispatchReply('SIGNED_SYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Enter password' })).toBeTruthy();
+    });
+
+    setInputValue(screen.getByLabelText('Password') as HTMLInputElement, VALID_PASSWORD);
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+
+    const offset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    const testCmd = await sw.waitForCommand('TEST_SYMMETRIC_DECRYPTION', offset);
+    expect(
+      sw.posted.slice(offset).some((p) => p.command.cmd === 'INIT_SIGNATURE_VERIFICATION'),
+    ).toBe(false);
+    expect((testCmd.command.chunk as ArrayBuffer).byteLength).toBe(payloadSize);
+    expect(testCmd.command.last).toBe(true);
+
+    sw.dispatchReply('DECRYPTION_TEST_PASSED');
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Review' })).toBeTruthy();
+    });
+    expect(screen.getByText('Digital signature ignored (author not verified)')).toBeTruthy();
+
+    const dlOffset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Decrypt and download' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_DECRYPTION', dlOffset);
+    sw.dispatchReply('FILE_PREPARED_DECRYPTION');
+
+    const initDec = await sw.waitForCommand('INIT_SYMMETRIC_DECRYPTION', dlOffset);
+    expect((initDec.command.chunk as ArrayBuffer).byteLength).toBe(payloadSize);
+    expect(initDec.command.last).toBe(true);
+
+    sw.dispatchReply('DECRYPTION_FINISHED');
+    expect(screen.getByText('Digital signature verification was skipped.')).toBeTruthy();
+  });
+
+  test('streams multi-chunk signed file signature verification via PROCEED_SIGNATURE_VERIFICATION', async () => {
+    const signedPayloadSize = CHUNK_SIZE + 512;
+    const totalSize = signedPayloadSize + DIGITAL_SIGNATURE_BYTES;
+    const bigSignedFile = buildSyntheticEncryptedFile({
+      name: 'huge-signed.pslpts',
+      kind: 'symmetric',
+      extension: 'bin',
+      signed: true,
+      virtualSize: totalSize,
+    });
+
+    const { container } = render(<DecryptionTab />);
+    selectFilesInInput(getDropzoneFileInput(container), [bigSignedFile]);
+    fireEvent.click(screen.getByRole('button', { name: 'Start decryption' }));
+    await sw.waitForCommand('CHECK_FILE');
+    sw.dispatchReply('SIGNED_SYMMETRIC_FILE');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Enter password' })).toBeTruthy();
+    });
+
+    setInputValue(screen.getByLabelText('Password') as HTMLInputElement, VALID_PASSWORD);
+    setInputValue(
+      screen.getByLabelText("Author's signing public key") as HTMLInputElement,
+      VALID_SIGNING_PUBLIC_KEY,
+    );
+
+    const offset = sw.posted.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    const initVerify = await sw.waitForCommand('INIT_SIGNATURE_VERIFICATION', offset);
+    expect((initVerify.command.signature as ArrayBuffer).byteLength).toBe(DIGITAL_SIGNATURE_BYTES);
+    expect((initVerify.command.chunk as ArrayBuffer).byteLength).toBe(CHUNK_SIZE);
+    expect(initVerify.command.last).toBe(false);
+
+    sw.dispatchReply('VERIFICATION_CONTINUE');
+
+    const proceedVerify = await sw.waitForCommand('PROCEED_SIGNATURE_VERIFICATION', offset);
+    expect((proceedVerify.command.chunk as ArrayBuffer).byteLength).toBe(512);
+    expect(proceedVerify.command.last).toBe(true);
+
+    sw.dispatchReply('SIGNATURE_VERIFIED');
+    const testCmd = await sw.waitForCommand('TEST_SYMMETRIC_DECRYPTION', offset);
+    expect((testCmd.command.chunk as ArrayBuffer).byteLength).toBe(CIPHER_CHUNK_SPAN);
+    expect(testCmd.command.last).toBe(false);
   });
 });

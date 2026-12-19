@@ -15,12 +15,12 @@ export default function EtDownloadSectionCompleted({
   status: DownloadStatus;
   setStep: Dispatch<SetStateAction<number>>;
 }) {
-  if (!(status.phase === 'completed')) return null;
-
   const password = useEncryptionStore((s) => s.password);
   const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
-
+  const signingEnabled = useEncryptionStore((s) => s.signingEnabled);
   const [isCopied, setIsCopied] = useState(false);
+
+  if (!(status.phase === 'completed')) return null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -44,6 +44,11 @@ export default function EtDownloadSectionCompleted({
               Share the password with the recipient through a separate secure channel.
             </p>
           )}
+          {signingEnabled ? (
+            <p className="mt-1">
+              Share your public signing key so the recipient can verify your digital signature.
+            </p>
+          ) : null}
         </AlertDescription>
       </Alert>
 

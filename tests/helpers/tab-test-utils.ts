@@ -3,6 +3,7 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { MotionGlobalConfig } from 'motion/react';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
+  DIGITAL_SIGNATURE_BYTES,
   FILE_DS_BYTES,
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION,
@@ -563,6 +564,7 @@ export function buildSyntheticEncryptedFile(options: {
   extension?: string;
   payloadSize?: number;
   version?: number;
+  signed?: boolean;
   virtualSize?: number;
   failAtOffset?: number;
   failError?: Error;
@@ -573,11 +575,12 @@ export function buildSyntheticEncryptedFile(options: {
     extension = 'txt',
     payloadSize = STREAM_ABYTES + 32,
     version = FILE_FORMAT_VERSION,
+    signed = false,
     virtualSize,
     failAtOffset,
     failError,
   } = options;
-  const header = buildEncryptedHeaderBytes({ kind, extension, version });
+  const header = buildEncryptedHeaderBytes({ kind, extension, version, signed });
 
   if (virtualSize !== undefined) {
     return createVirtualLargeFile(name, virtualSize, {
@@ -588,7 +591,8 @@ export function buildSyntheticEncryptedFile(options: {
     });
   }
 
-  const full = new Uint8Array(header.byteLength + payloadSize);
+  const trailerSize = signed ? DIGITAL_SIGNATURE_BYTES : 0;
+  const full = new Uint8Array(header.byteLength + payloadSize + trailerSize);
   full.set(header, 0);
   for (let i = header.byteLength; i < full.byteLength; i++) {
     full[i] = (i * 31) & 0xff;

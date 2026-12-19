@@ -25,6 +25,8 @@ describe('RFC 7468 PEM formatter (formatKeyToPem)', () => {
     expect(PEM_LABELS).toEqual({
       public: 'PUBLIC KEY',
       private: 'PRIVATE KEY',
+      signingPublic: 'PASLAPTIS SIGNING PUBLIC KEY',
+      signingPrivate: 'PASLAPTIS SIGNING PRIVATE KEY',
     });
   });
 
@@ -66,19 +68,41 @@ describe('RFC 7468 PEM formatter (formatKeyToPem)', () => {
     );
   });
 
+  test('formats signing public and private keys with PASLAPTIS SIGNING boundaries', () => {
+    const signingKeys = generateSigningKeys();
+    const publicPem = formatKeyToPem(signingKeys.publicKey, 'signingPublic');
+    expect(publicPem.endsWith('\n')).toBe(true);
+    const pubLines = publicPem.trimEnd().split('\n');
+    expect(pubLines[0]).toBe('-----BEGIN PASLAPTIS SIGNING PUBLIC KEY-----');
+    expect(pubLines.at(-1)).toBe('-----END PASLAPTIS SIGNING PUBLIC KEY-----');
+    expect(pubLines.slice(1, -1).join('')).toBe(signingKeys.publicKey);
+
+    const privatePem = formatKeyToPem(signingKeys.secretKey, 'signingPrivate');
+    expect(privatePem.endsWith('\n')).toBe(true);
+    const privLines = privatePem.trimEnd().split('\n');
+    expect(privLines[0]).toBe('-----BEGIN PASLAPTIS SIGNING PRIVATE KEY-----');
+    expect(privLines.at(-1)).toBe('-----END PASLAPTIS SIGNING PRIVATE KEY-----');
+    expect(privLines.slice(1, -1).join('')).toBe(signingKeys.secretKey);
+  });
+
   test('rejects empty and invalid Base64 strings', () => {
     const invalidInputs = ['', '   ', 'not-base64!!!', 'AAA', 'AB==', 'A===', 'AA=A'];
     for (const bad of invalidInputs) {
       expect(() => formatKeyToPem(bad, 'public')).toThrow(RangeError);
       expect(() => formatKeyToPem(bad, 'private')).toThrow(RangeError);
+      expect(() => formatKeyToPem(bad, 'signingPublic')).toThrow(RangeError);
+      expect(() => formatKeyToPem(bad, 'signingPrivate')).toThrow(RangeError);
     }
   });
 });
 
 describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
-  test('roundtrips formatted public and private keys', () => {
+  test('roundtrips formatted public, private, signingPublic, and signingPrivate keys', () => {
     const publicPem = formatKeyToPem(VALID_PUBLIC_KEY, 'public');
     const privatePem = formatKeyToPem(VALID_SECRET_KEY, 'private');
+    const signingKeys = generateSigningKeys();
+    const signingPublicPem = formatKeyToPem(signingKeys.publicKey, 'signingPublic');
+    const signingPrivatePem = formatKeyToPem(signingKeys.secretKey, 'signingPrivate');
 
     expect(parsePemKey(publicPem)).toEqual({
       type: 'public',
@@ -87,6 +111,7 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
     });
     expect(parsePemKey(publicPem, 'public')?.key).toBe(VALID_PUBLIC_KEY);
     expect(parsePemKey(publicPem, 'private')).toBeUndefined();
+    expect(parsePemKey(publicPem, 'signingPublic')).toBeUndefined();
 
     expect(parsePemKey(privatePem)).toEqual({
       type: 'private',
@@ -95,6 +120,25 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
     });
     expect(parsePemKey(privatePem, 'private')?.key).toBe(VALID_SECRET_KEY);
     expect(parsePemKey(privatePem, 'public')).toBeUndefined();
+    expect(parsePemKey(privatePem, 'signingPrivate')).toBeUndefined();
+
+    expect(parsePemKey(signingPublicPem)).toEqual({
+      type: 'signingPublic',
+      label: 'PASLAPTIS SIGNING PUBLIC KEY',
+      key: signingKeys.publicKey,
+    });
+    expect(parsePemKey(signingPublicPem, 'signingPublic')?.key).toBe(signingKeys.publicKey);
+    expect(parsePemKey(signingPublicPem, 'public')).toBeUndefined();
+    expect(parsePemKey(signingPublicPem, 'signingPrivate')).toBeUndefined();
+
+    expect(parsePemKey(signingPrivatePem)).toEqual({
+      type: 'signingPrivate',
+      label: 'PASLAPTIS SIGNING PRIVATE KEY',
+      key: signingKeys.secretKey,
+    });
+    expect(parsePemKey(signingPrivatePem, 'signingPrivate')?.key).toBe(signingKeys.secretKey);
+    expect(parsePemKey(signingPrivatePem, 'private')).toBeUndefined();
+    expect(parsePemKey(signingPrivatePem, 'signingPublic')).toBeUndefined();
   });
 
   test('accepts CRLF, CR, UTF-8 BOM, surrounding whitespace, missing trailing newline, and single-line pasted PEM', () => {
@@ -120,6 +164,8 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
       // mismatched BEGIN/END labels
       `-----BEGIN PUBLIC KEY-----\n${VALID_SECRET_KEY}\n-----END PRIVATE KEY-----\n`,
       `-----BEGIN PRIVATE KEY-----\n${VALID_SECRET_KEY}\n-----END PUBLIC KEY-----\n`,
+      `-----BEGIN PASLAPTIS SIGNING PUBLIC KEY-----\n${VALID_PUBLIC_KEY}\n-----END PUBLIC KEY-----\n`,
+      `-----BEGIN PASLAPTIS SIGNING PRIVATE KEY-----\n${VALID_SECRET_KEY}\n-----END PASLAPTIS SIGNING PUBLIC KEY-----\n`,
       // unsupported label
       `-----BEGIN RSA PUBLIC KEY-----\n${VALID_PUBLIC_KEY}\n-----END RSA PUBLIC KEY-----\n`,
       // missing END / BEGIN
@@ -169,6 +215,9 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
     );
     expect(validateRemotePublicKey(privatePem)).toBeUndefined();
     expect(validateRemotePublicKey(formatKeyToPem(VALID_PUBLIC_KEY, 'private'))).toBeUndefined();
+    expect(
+      validateRemotePublicKey(formatKeyToPem(VALID_PUBLIC_KEY, 'signingPublic')),
+    ).toBeUndefined();
 
     const parsedSecretFromPem = validateSecretKey(privatePem);
     expect(parsedSecretFromPem).toEqual(Uint8Array.fromBase64(VALID_SECRET_KEY));
@@ -180,12 +229,13 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
 
     expect(validateSecretKey(publicPem)).toBeUndefined();
     expect(validateSecretKey(formatKeyToPem(VALID_SECRET_KEY, 'public'))).toBeUndefined();
+    expect(validateSecretKey(formatKeyToPem(VALID_SECRET_KEY, 'signingPrivate'))).toBeUndefined();
   });
 
   test('validateSigningPublicKey and validateSigningSecretKey validate ML-DSA-87 PEM and raw Base64 keys', () => {
     const signingKeys = generateSigningKeys();
-    const publicPem = formatKeyToPem(signingKeys.publicKey, 'public');
-    const privatePem = formatKeyToPem(signingKeys.secretKey, 'private');
+    const publicPem = formatKeyToPem(signingKeys.publicKey, 'signingPublic');
+    const privatePem = formatKeyToPem(signingKeys.secretKey, 'signingPrivate');
 
     expect(validateSigningPublicKey(publicPem)).toEqual(
       Uint8Array.fromBase64(signingKeys.publicKey),
@@ -195,7 +245,10 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
     );
     expect(validateSigningPublicKey(privatePem)).toBeUndefined();
     expect(
-      validateSigningPublicKey(formatKeyToPem(signingKeys.publicKey, 'private')),
+      validateSigningPublicKey(formatKeyToPem(signingKeys.publicKey, 'signingPrivate')),
+    ).toBeUndefined();
+    expect(
+      validateSigningPublicKey(formatKeyToPem(signingKeys.publicKey, 'public')),
     ).toBeUndefined();
     expect(validateSigningPublicKey(VALID_PUBLIC_KEY)).toBeUndefined();
 
@@ -209,7 +262,10 @@ describe('RFC 7468 PEM parser (parsePemKey & extractKeyBase64)', () => {
 
     expect(validateSigningSecretKey(publicPem)).toBeUndefined();
     expect(
-      validateSigningSecretKey(formatKeyToPem(signingKeys.secretKey, 'public')),
+      validateSigningSecretKey(formatKeyToPem(signingKeys.secretKey, 'signingPublic')),
+    ).toBeUndefined();
+    expect(
+      validateSigningSecretKey(formatKeyToPem(signingKeys.secretKey, 'private')),
     ).toBeUndefined();
     expect(validateSigningSecretKey(VALID_SECRET_KEY)).toBeUndefined();
     expect(validateSigningSecretKey(new Uint8Array(4896).fill(0xff).toBase64())).toBeUndefined();

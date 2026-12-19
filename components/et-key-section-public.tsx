@@ -3,14 +3,13 @@ import { CheckIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { validateRemotePublicKey } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { parsePemKey } from '@/lib/utils';
-import { KeyPairGeneration } from './key-pair-generation';
-import SharedNavigationButtons from './shared-navigation-buttons';
+import SharedKeyPairGeneration from './shared-key-pair-generation';
 import { Button } from './ui/button';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-export default function EtKeySectionPublic({ handleBack }: { handleBack: () => void }) {
+export default function EtKeySectionPublic() {
   const publicKey = useEncryptionStore((e) => e.publicKey);
   const setPublicKey = useEncryptionStore((e) => e.setPublicKey);
 
@@ -124,7 +123,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
           ) : isPublicKeyValid ? (
             <FieldDescription className="flex items-center gap-1.5 text-success">
               <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Valid MLKEM1024-P384 public key
+              Valid private key
             </FieldDescription>
           ) : (
             <FieldError className="flex h-5 items-center gap-1.5">
@@ -134,8 +133,7 @@ export default function EtKeySectionPublic({ handleBack }: { handleBack: () => v
           )}
         </div>
       </Field>
-      <KeyPairGeneration open={open} setOpen={setOpen} />
-      <SharedNavigationButtons back={handleBack} disabled={!isPublicKeyValid} />
+      <SharedKeyPairGeneration open={open} setOpen={setOpen} />
     </div>
   );
 }

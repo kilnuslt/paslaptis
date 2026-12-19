@@ -1,13 +1,15 @@
 'use client';
 
 import { formatFileSize } from '@ui-sdk/core/file-input';
-import { FileIcon, KeyRoundIcon, LockIcon } from 'lucide-react';
+import { FileIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
 import { toDecryptedFilename } from '@/lib/utils';
 
 export default function DtDownloadSectionReview() {
   const files = useDecryptionFileStore((s) => s.files);
   const fileKind = useDecryptionStore((s) => s.fileKind);
+  const isSigned = useDecryptionStore((s) => s.isSigned);
+  const signatureVerified = useDecryptionStore((s) => s.signatureVerified);
   const decryptedNames = useDecryptionStore((s) => s.decryptedNames);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -23,18 +25,33 @@ export default function DtDownloadSectionReview() {
         </span>
       </div>
 
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        {fileKind === 'asymmetric' ? (
-          <>
-            <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Public key decryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
-          </>
-        ) : (
-          <>
-            <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Password-based decryption (Argon2id + XChaCha20-Poly1305)</span>
-          </>
-        )}
+      <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2">
+          {fileKind === 'asymmetric' ? (
+            <>
+              <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Public key decryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
+            </>
+          ) : (
+            <>
+              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Password-based decryption (Argon2id + XChaCha20-Poly1305)</span>
+            </>
+          )}
+        </div>
+        {isSigned ? (
+          signatureVerified ? (
+            <div className="flex items-center gap-2 text-success">
+              <ShieldCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Digital signature verified (ML-DSA-87 + SHA-512)</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <ShieldOffIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Digital signature ignored (author not verified)</span>
+            </div>
+          )
+        ) : null}
       </div>
 
       <ul

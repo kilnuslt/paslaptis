@@ -1,8 +1,16 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
+import { CheckIcon, DownloadIcon } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupTooltipButton,
+} from './input-group';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 
@@ -209,6 +217,112 @@ function FieldError({
   );
 }
 
+function CopyableKeyField({
+  id,
+  label,
+  value,
+  downloadLabel,
+  onDownload,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  downloadLabel: string;
+  onDownload: () => void;
+}) {
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copied = Boolean(value) && copiedValue === value;
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  async function handleCopy() {
+    if (!value || !navigator.clipboard?.writeText) return;
+
+    const textToCopy = value;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+      setCopiedValue(textToCopy);
+      timerRef.current = setTimeout(() => {
+        setCopiedValue((prev) => (prev === textToCopy ? null : prev));
+        timerRef.current = null;
+      }, 1200);
+    } catch {}
+  }
+
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <InputGroup className="overflow-hidden" data-copied={copied ? '' : undefined}>
+        <InputGroupInput
+          id={id}
+          type="text"
+          readOnly
+          value={value}
+          placeholder={label}
+          autoComplete="off"
+          spellCheck={false}
+          data-copied={copied ? '' : undefined}
+          className={cn(
+            'font-mono transition-[filter,opacity] duration-200 ease-house motion-reduce:transition-none',
+            value && 'cursor-pointer',
+            copied && 'opacity-40 blur-xs select-none',
+          )}
+          onClick={() => {
+            void handleCopy();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              void handleCopy();
+            }
+          }}
+        />
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        >
+          <AnimatePresence>
+            {copied ? (
+              <motion.span
+                key="copied"
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] as const }}
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground select-none"
+              >
+                <CheckIcon className="size-3.5 text-success" aria-hidden="true" />
+                Copied!
+              </motion.span>
+            ) : null}
+          </AnimatePresence>
+        </div>
+        {value ? (
+          <InputGroupAddon align="inline-end">
+            <InputGroupTooltipButton
+              label={downloadLabel}
+              icon={<DownloadIcon />}
+              onClick={onDownload}
+            />
+          </InputGroupAddon>
+        ) : null}
+      </InputGroup>
+    </Field>
+  );
+}
+
 export {
   Field,
   FieldLabel,
@@ -220,4 +334,5 @@ export {
   FieldSet,
   FieldContent,
   FieldTitle,
+  CopyableKeyField,
 };
