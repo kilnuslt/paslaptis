@@ -63,7 +63,7 @@ export default function Home() {
       <div className="mb-10 flex flex-col items-center gap-3 text-center text-balance text-muted-foreground">
         <h1>Fast and secure post-quantum file encryption</h1>
       </div>
-      <Tabs defaultValue="encrypt" className="gap-lg">
+      <Tabs defaultValue="encrypt" className="gap-lg pb-md">
         <TabsList className="w-full">
           <TabsTrigger value="encrypt" className="b h-full gap-0 border-0 leading-none">
             <MoveUpIcon className="size-3.5" />
