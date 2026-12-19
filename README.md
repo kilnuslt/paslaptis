@@ -56,7 +56,7 @@ There are a few technical and user-related implications to keep in mind.
 
 ### Reporting a Vulnerability
  
-Please report security issues privately to kilnuslt@gmail.com.
+Please report security issues privately to paslaptis-security.outline756@passinbox.com.
 
 ## License
 
