@@ -1,9 +1,10 @@
 'use client';
 
 import { formatFileSize } from '@ui-sdk/core/file-input';
-import { FileIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
+import { FileIcon, ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
 import { getFileKey, toDecryptedFilename } from '@/lib/utils';
+import SharedCryptoMethodSummary from './shared-crypto-method-summary';
 
 export default function DtDownloadSectionReview() {
   const files = useDecryptionFileStore((s) => s.files);
@@ -26,19 +27,10 @@ export default function DtDownloadSectionReview() {
       </div>
 
       <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-        <div className="flex items-center gap-2">
-          {fileKind === 'asymmetric' ? (
-            <>
-              <KeyRoundIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Public key decryption (ML-KEM-1024 + P-384 + XChaCha20-Poly1305)</span>
-            </>
-          ) : (
-            <>
-              <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>Password-based decryption (Argon2id + XChaCha20-Poly1305)</span>
-            </>
-          )}
-        </div>
+        <SharedCryptoMethodSummary
+          method={fileKind === 'asymmetric' ? 'publicKey' : 'password'}
+          mode="decryption"
+        />
         {isSigned ? (
           signatureVerified ? (
             <div className="flex items-center gap-2 text-success">
