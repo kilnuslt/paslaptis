@@ -2,7 +2,7 @@
 
 import { ChangeEvent, useMemo, useRef, useState } from 'react';
 import { CheckIcon, EyeIcon, EyeOffIcon, PaperclipIcon, XIcon } from 'lucide-react';
-import { validateSecretKey } from '@/lib/crypto';
+import { isValidSecretKeyFormat } from '@/lib/crypto';
 import { useDecryptionStore } from '@/lib/store';
 import { parsePemKey } from '@/lib/utils';
 import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
@@ -12,13 +12,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import type { TestDecryptionStatus } from '@/types/sw-client.types';
 
 const MAX_KEY_FILE_BYTES = 5000;
-
-export function isValidSecretKeyFormat(secretKey: string): boolean {
-  const parsed = validateSecretKey(secretKey);
-  if (!parsed) return false;
-  parsed.fill(0);
-  return true;
-}
 
 export default function DtKeySectionPrivate({
   status,

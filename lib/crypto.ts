@@ -70,6 +70,13 @@ export function validateSecretKey(secretKeyInput: string) {
   }
 }
 
+export function isValidSecretKeyFormat(secretKey: string): boolean {
+  const parsed = validateSecretKey(secretKey);
+  if (!parsed) return false;
+  parsed.fill(0);
+  return true;
+}
+
 export function generateSigningKeys() {
   const keys = ml_dsa87.keygen();
 
@@ -109,4 +116,11 @@ export function validateSigningSecretKey(secretKeyInput: string) {
   } catch {
     return undefined;
   }
+}
+
+export function isValidSigningSecretKeyFormat(secretKey: string): boolean {
+  const parsed = validateSigningSecretKey(secretKey);
+  if (!parsed) return false;
+  parsed.fill(0);
+  return true;
 }
