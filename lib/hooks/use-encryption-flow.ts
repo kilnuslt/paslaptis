@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractKeyBase64 } from '@/lib/utils';
 import { CHUNK_SIZE } from '../constants';
 import { EncryptionMethod, useEncryptionStore, useFileStore } from '../store';
@@ -36,19 +36,19 @@ export function useEncryptionFlow() {
 
   const isEncrypting = status.phase === 'encrypting';
 
-  function clearNextFileTimer() {
+  const clearNextFileTimer = useCallback(() => {
     if (nextFileTimerRef.current !== null) {
       clearTimeout(nextFileTimerRef.current);
       nextFileTimerRef.current = null;
     }
-  }
+  }, []);
 
-  function clearDownloadFrame() {
+  const clearDownloadFrame = useCallback(() => {
     if (downloadCleanupRef.current !== null) {
       downloadCleanupRef.current();
       downloadCleanupRef.current = null;
     }
-  }
+  }, []);
 
   function abortRun(message: string, returnToKeys = false) {
     clearNextFileTimer();
