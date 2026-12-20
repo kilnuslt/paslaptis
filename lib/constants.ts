@@ -5,6 +5,7 @@ export const DIGITAL_SIGNATURE_BYTES = DS_SIGNATURE_BYTES;
 export const MAX_FILE_SIZE = 1024 * 1024 * 1024;
 export const CHUNK_SIZE = 64 * 1024 * 1024;
 export const CHUNK_DELAY_MS = 300;
+export const STREAM_WAIT_TIMEOUT_MS = 10_000;
 export const SALTBYTES = 16;
 export const SIGNATURES = {
   symmetric: 'da9422ccc3f3990b4034aa6cf9787d2521a05c20a590061d7fa4d56011c9e593',

@@ -20,7 +20,7 @@ export default function Home() {
 
     if (isServiceWorkersSupported && isBroadcastChannelSupported) {
       navigator.serviceWorker
-        .register('/sw.js', { scope: '/', type: 'module' })
+        .register('/sw.js', { scope: '/' })
         .then((registration) => {
           console.log('SW registered:', registration);
           setSwRegistered(true);

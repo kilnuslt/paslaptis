@@ -4,7 +4,6 @@ import { clean, randomBytes } from '@noble/ciphers/utils.js';
 import { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';
 import {
   ASYMMETRIC_FILE_HEADER_BYTES,
-  CHUNK_DELAY_MS,
   DIGITAL_SIGNATURE_BYTES,
   ENCRYPTED_FILE_EXTENSION,
   FILE_DS_BYTES,
@@ -16,6 +15,7 @@ import {
   SIGNATURE_BYTES,
   SIGNATURES,
   STREAM_HEADER_BYTES,
+  STREAM_WAIT_TIMEOUT_MS,
   SYMMETRIC_FILE_HEADER_BYTES,
 } from './constants';
 import {
@@ -47,7 +47,7 @@ import {
   TAG_FINAL,
   TAG_MESSAGE,
 } from './crypto-secretstream';
-import { after, isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
+import { isValidExtension, sanitizeFilename, splitFilename, toBytes } from './utils';
 
 import { Session, SwCommand, Binary, SwReply, FileKind } from '../types/sw.types';
 
@@ -62,6 +62,52 @@ const FILE_EXTENSION_START = FILE_DS_INDEX + FILE_DS_BYTES;
 const DS_CONTEXT = encoder.encode(SIGNATURES.ds);
 
 const session: Session = {};
+
+interface StreamWaiter {
+  resolve: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+let pendingStreamWaiter: StreamWaiter | undefined;
+let streamCancelled = false;
+
+function resolveStreamWaiter(controller: ReadableStreamDefaultController<Uint8Array>): void {
+  const waiter = pendingStreamWaiter;
+  if (!waiter) return;
+  pendingStreamWaiter = undefined;
+  clearTimeout(waiter.timer);
+  waiter.resolve(controller);
+}
+
+function rejectStreamWaiter(error: Error): void {
+  const waiter = pendingStreamWaiter;
+  if (!waiter) return;
+  pendingStreamWaiter = undefined;
+  clearTimeout(waiter.timer);
+  waiter.reject(error);
+}
+
+function waitForStreamController(
+  timeoutMs = STREAM_WAIT_TIMEOUT_MS,
+): Promise<ReadableStreamDefaultController<Uint8Array>> {
+  if (session.controller) return Promise.resolve(session.controller);
+  if (streamCancelled) {
+    return Promise.reject(new TypeError('stream was cancelled'));
+  }
+
+  rejectStreamWaiter(new Error('Superseded by a newer stream request'));
+
+  return new Promise<ReadableStreamDefaultController<Uint8Array>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (pendingStreamWaiter?.timer === timer) {
+        pendingStreamWaiter = undefined;
+      }
+      reject(new TypeError('stream does not exist'));
+    }, timeoutMs);
+    pendingStreamWaiter = { resolve, reject, timer };
+  });
+}
 
 // WS init
 scope.addEventListener('install', (event) => {
@@ -78,20 +124,27 @@ scope.addEventListener('fetch', (event) => {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       clearStreamCryptoState();
+      streamCancelled = false;
       streamControllerRef = controller;
       session.controller = controller;
+      resolveStreamWaiter(controller);
     },
     cancel() {
       if (session.controller === streamControllerRef) {
         session.controller = undefined;
+        streamCancelled = true;
         clearSessionState();
+        rejectStreamWaiter(new TypeError('stream was cancelled'));
       }
     },
   });
 
   const res = new Response(stream, {
     headers: {
+      'Content-Type': 'application/octet-stream',
       'Content-Disposition': contentDisposition(session.filename),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
     },
   });
 
@@ -112,24 +165,20 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
 
   switch (command.cmd) {
     case 'INIT_ASYMMETRIC_ENCRYPTION':
-      return after(CHUNK_DELAY_MS, () => {
-        initAsymmetricEncryption(
-          client,
-          command.remotePublicKey,
-          command.chunk,
-          command.last,
-          command.signingSecretKey,
-        );
-      });
+      return initAsymmetricEncryption(
+        client,
+        command.remotePublicKey,
+        command.chunk,
+        command.last,
+        command.signingSecretKey,
+      );
     case 'INIT_SYMMETRIC_ENCRYPTION':
-      return after(CHUNK_DELAY_MS, () =>
-        initSymmetricEncryption(
-          client,
-          command.password,
-          command.chunk,
-          command.last,
-          command.signingSecretKey,
-        ),
+      return initSymmetricEncryption(
+        client,
+        command.password,
+        command.chunk,
+        command.last,
+        command.signingSecretKey,
       );
     case 'PROCEED_ENCRYPTION':
       proceedEncryption(client, command.chunk, command.last);
@@ -181,15 +230,13 @@ function handleMessage(event: ExtendableMessageEvent): Promise<void> | undefined
         command.last,
       );
     case 'INIT_ASYMMETRIC_DECRYPTION':
-      return after(CHUNK_DELAY_MS, () => {
-        initAsymmetricDecryption(
-          client,
-          command.secretKey,
-          command.fileHeader,
-          command.chunk,
-          command.last,
-        );
-      });
+      return initAsymmetricDecryption(
+        client,
+        command.secretKey,
+        command.fileHeader,
+        command.chunk,
+        command.last,
+      );
     case 'PROCEED_DECRYPTION':
       writePlainChunk(client, command.chunk, command.last);
       return;
@@ -216,6 +263,8 @@ function streamState<D extends 'push' | 'pull'>(
 
 function prepareEncryptionFileName(client: Client, filename: string): void {
   const { stem, extension } = splitFilename(filename);
+  streamCancelled = false;
+  rejectStreamWaiter(new Error('Superseded by a new file preparation'));
   session.filename = `${stem}${ENCRYPTED_FILE_EXTENSION}`;
   session.extension = extension;
   post(client, 'FILE_PREPARED_ENCRYPTION');
@@ -229,6 +278,8 @@ function prepareDecryptionFileName(client: Client, filename: string, prefix: Bin
     return;
   }
 
+  streamCancelled = false;
+  rejectStreamWaiter(new Error('Superseded by a new file preparation'));
   session.filename = buildDecryptedFilename(filename, parsed.extension);
   post(client, 'FILE_PREPARED_DECRYPTION');
 }
@@ -274,7 +325,12 @@ function clearVerificationState(): void {
   session.dsSignature = undefined;
 }
 
-function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
+function writeCipherChunk(
+  client: Client,
+  chunk: Binary,
+  last: boolean,
+  notifyOnError = true,
+): void {
   const state = streamState('push');
   try {
     const controller = streamController();
@@ -298,19 +354,22 @@ function writeCipherChunk(client: Client, chunk: Binary, last: boolean): void {
   } catch (err) {
     session.controller = undefined;
     clearSessionState();
+    if (notifyOnError) {
+      post(client, 'DOWNLOAD_STREAM_ERROR');
+    }
     throw err;
   }
 
   post(client, last ? 'ENCRYPTION_FINISHED' : 'ENCRYPTION_CONTINUE');
 }
 
-function initAsymmetricEncryption(
+async function initAsymmetricEncryption(
   client: Client,
   remotePublicKeyBY64: string,
   chunk: Binary,
   last: boolean,
   signingSecretKeyInput?: string,
-): void {
+): Promise<void> {
   const remotePublicKey = validateRemotePublicKey(remotePublicKeyBY64);
 
   if (!remotePublicKey) {
@@ -344,7 +403,7 @@ function initAsymmetricEncryption(
   let succeeded = false;
   try {
     fileKey = deriveFileKey(sharedSecret);
-    const controller = streamController();
+    const controller = await waitForStreamController();
     const signed = signingSecretKey !== undefined;
     const filePrefix = buildFilePrefix('asymmetric', session.extension ?? '', signed);
     const { state, header } = ssInitPush(fileKey);
@@ -363,8 +422,10 @@ function initAsymmetricEncryption(
       dsUpdate(dsSignState, cipherText);
       dsUpdate(dsSignState, header);
     }
-    writeCipherChunk(client, chunk, last);
+    writeCipherChunk(client, chunk, last, false);
     succeeded = true;
+  } catch {
+    failEncryption(client, 'DOWNLOAD_STREAM_ERROR');
   } finally {
     if (!succeeded) {
       if (stateInstalled) {
@@ -387,7 +448,7 @@ async function initSymmetricEncryption(
   chunk: Binary,
   last: boolean,
   signingSecretKeyInput?: string,
-) {
+): Promise<void> {
   if (!validatePassword(password)) {
     failEncryption(client, 'INVALID_PASSWORD');
     return;
@@ -412,7 +473,7 @@ async function initSymmetricEncryption(
   try {
     passwordKey = await deriveKeyFromPassword(password, salt);
     fileKey = deriveFileKey(passwordKey);
-    const controller = streamController();
+    const controller = await waitForStreamController();
     const signed = signingSecretKey !== undefined;
     const filePrefix = buildFilePrefix('symmetric', session.extension ?? '', signed);
     const { state, header } = ssInitPush(fileKey);
@@ -431,8 +492,10 @@ async function initSymmetricEncryption(
       dsUpdate(dsSignState, salt);
       dsUpdate(dsSignState, header);
     }
-    writeCipherChunk(client, chunk, last);
+    writeCipherChunk(client, chunk, last, false);
     succeeded = true;
+  } catch {
+    failEncryption(client, 'DOWNLOAD_STREAM_ERROR');
   } finally {
     if (!succeeded) {
       if (stateInstalled) {
@@ -768,19 +831,29 @@ function testAsymmetricDecryption(
   replyToTest(client, opening, chunk, last, 'WRONG_SECRET_KEY');
 }
 
-function startDecryption(
+async function startDecryption(
   client: Client,
   opening: StreamOpening,
   chunk: Binary,
   last: boolean,
-): void {
+): Promise<void> {
   if (opening.error) {
     failDecryption(client, opening.error);
     return;
   }
 
-  replaceSessionState(opening.state, opening.aad);
-  writePlainChunk(client, chunk, last);
+  let stateInstalled = false;
+  try {
+    await waitForStreamController();
+    replaceSessionState(opening.state, opening.aad);
+    stateInstalled = true;
+    writePlainChunk(client, chunk, last, false);
+  } catch {
+    if (!stateInstalled) {
+      ssDestroy(opening.state);
+    }
+    failDecryption(client, 'DOWNLOAD_STREAM_ERROR');
+  }
 }
 
 async function initSymmetricDecryption(
@@ -791,21 +864,26 @@ async function initSymmetricDecryption(
   last: boolean,
 ): Promise<void> {
   const opening = await openSymmetricStream(password, fileHeader);
-  startDecryption(client, opening, chunk, last);
+  await startDecryption(client, opening, chunk, last);
 }
 
-function initAsymmetricDecryption(
+async function initAsymmetricDecryption(
   client: Client,
   secretKey: string,
   fileHeader: Binary,
   chunk: Binary,
   last: boolean,
-): void {
+): Promise<void> {
   const opening = openAsymmetricStream(secretKey, fileHeader);
-  startDecryption(client, opening, chunk, last);
+  await startDecryption(client, opening, chunk, last);
 }
 
-function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
+function writePlainChunk(
+  client: Client,
+  chunk: Binary,
+  last: boolean,
+  notifyOnError = true,
+): void {
   const state = streamState('pull');
   let message: Uint8Array | undefined;
   try {
@@ -829,6 +907,9 @@ function writePlainChunk(client: Client, chunk: Binary, last: boolean): void {
     if (message) clean(message);
     session.controller = undefined;
     clearSessionState();
+    if (notifyOnError) {
+      post(client, 'DOWNLOAD_STREAM_ERROR');
+    }
     throw err;
   }
 

@@ -155,7 +155,8 @@ export type SwReply =
   | 'DECRYPTION_TEST_PASSED'
   | 'DECRYPTION_CONTINUE'
   | 'DECRYPTION_FINISHED'
-  | 'DECRYPTION_FAILED';
+  | 'DECRYPTION_FAILED'
+  | 'DOWNLOAD_STREAM_ERROR';
 
 export type Session = {
   controller?: ReadableStreamDefaultController<Uint8Array>;

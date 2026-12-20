@@ -349,6 +349,39 @@ export function mockWindowOpen() {
   };
 }
 
+export function mockDownloadIframes(onDownload?: (url: string, iframe: HTMLIFrameElement) => void) {
+  const srcDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src');
+  const calls: Array<{ url: string; iframe: HTMLIFrameElement }> = [];
+  const srcMap = new WeakMap<HTMLIFrameElement, string>();
+
+  Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
+    configurable: true,
+    get(this: HTMLIFrameElement) {
+      return srcMap.get(this) ?? '';
+    },
+    set(this: HTMLIFrameElement, value: string) {
+      const url = String(value);
+      srcMap.set(this, url);
+      calls.push({ url, iframe: this });
+      onDownload?.(url, this);
+    },
+  });
+
+  return {
+    calls,
+    restore() {
+      if (srcDesc) {
+        Object.defineProperty(HTMLIFrameElement.prototype, 'src', srcDesc);
+      } else {
+        Reflect.deleteProperty(HTMLIFrameElement.prototype, 'src');
+      }
+      for (const { iframe } of calls) {
+        iframe.remove();
+      }
+    },
+  };
+}
+
 export function mockClipboard(implementation?: (text: string) => Promise<void>) {
   const savedOwn = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const written: string[] = [];

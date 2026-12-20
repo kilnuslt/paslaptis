@@ -27,6 +27,7 @@ export default function EtDownloadSection({
     abortRun,
     runRef,
     clearNextFileTimer,
+    clearDownloadFrame,
     sendInitialChunk,
     sendNextChunk,
     handleFileFinished,
@@ -67,6 +68,12 @@ export default function EtDownloadSection({
       case 'INVALID_PASSWORD':
         abortRun('The encryption password is invalid.', true);
         break;
+      case 'DOWNLOAD_STREAM_ERROR':
+        abortRun(
+          'Could not start the download stream. Check if your browser or an extension blocked the download, then try again.',
+          false,
+        );
+        break;
       default:
         break;
     }
@@ -79,10 +86,12 @@ export default function EtDownloadSection({
       onWorkerMessage(event as MessageEvent);
     };
     navigator.serviceWorker.addEventListener('message', handleMessage);
+    navigator.serviceWorker.startMessages?.();
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleMessage);
       clearNextFileTimer();
+      clearDownloadFrame();
       if (runRef.current) {
         runRef.current.cancelled = true;
         runRef.current = null;

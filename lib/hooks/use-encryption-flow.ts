@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { extractKeyBase64 } from '@/lib/utils';
 import { CHUNK_SIZE } from '../constants';
 import { EncryptionMethod, useEncryptionStore, useFileStore } from '../store';
-import { getActiveServiceWorker, postWorkerCommand } from '../sw-client';
+import {
+  getActiveServiceWorker,
+  postWorkerCommand,
+  triggerServiceWorkerDownload,
+} from '../sw-client';
 
 import { DownloadStatus } from '@/types/sw-client.types';
 import { SwCommand } from '@/types/sw.types';
@@ -28,6 +32,7 @@ export function useEncryptionFlow() {
   const runRef = useRef<EncryptionRun | null>(null);
   const runIdRef = useRef(0);
   const nextFileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadCleanupRef = useRef<(() => void) | null>(null);
 
   const isEncrypting = status.phase === 'encrypting';
 
@@ -38,8 +43,16 @@ export function useEncryptionFlow() {
     }
   }
 
+  function clearDownloadFrame() {
+    if (downloadCleanupRef.current !== null) {
+      downloadCleanupRef.current();
+      downloadCleanupRef.current = null;
+    }
+  }
+
   function abortRun(message: string, returnToKeys = false) {
     clearNextFileTimer();
+    clearDownloadFrame();
     if (runRef.current) {
       runRef.current.cancelled = true;
       runRef.current = null;
@@ -78,10 +91,11 @@ export function useEncryptionFlow() {
     const file = run.files[run.fileIndex];
     if (!file || run.cancelled || runRef.current?.id !== run.id) return;
 
-    const id = crypto.randomUUID();
-    window.open(`/file?download=${id}`, '_self');
-
     try {
+      const id = crypto.randomUUID();
+      clearDownloadFrame();
+      downloadCleanupRef.current = triggerServiceWorkerDownload(`/file?download=${id}`);
+
       const worker = source ?? (await getActiveServiceWorker());
       const chunk = await file.slice(0, CHUNK_SIZE).arrayBuffer();
       if (run.cancelled || runRef.current?.id !== run.id) return;
@@ -277,6 +291,7 @@ export function useEncryptionFlow() {
     abortRun,
     runRef,
     clearNextFileTimer,
+    clearDownloadFrame,
     sendInitialChunk,
     sendNextChunk,
     handleFileFinished,

@@ -10,7 +10,11 @@ import {
 } from '../constants';
 import { validateSecretKey, validateSigningPublicKey } from '../crypto';
 import { useDecryptionFileStore, useDecryptionStore } from '../store';
-import { getActiveServiceWorker, postWorkerCommand } from '../sw-client';
+import {
+  getActiveServiceWorker,
+  postWorkerCommand,
+  triggerServiceWorkerDownload,
+} from '../sw-client';
 import { extractExtensionFromPrefix, toDecryptedFilename } from '../utils';
 
 import type {
@@ -196,6 +200,7 @@ export function useCheckFilesFlow(onSuccess: () => void) {
       onWorkerMessage(event as MessageEvent);
     };
     navigator.serviceWorker.addEventListener('message', handleMessage);
+    navigator.serviceWorker.startMessages?.();
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleMessage);
@@ -499,6 +504,7 @@ export function useTestDecryptionFlow(onSuccess: () => void) {
       onWorkerMessage(event as MessageEvent);
     };
     navigator.serviceWorker.addEventListener('message', handleMessage);
+    navigator.serviceWorker.startMessages?.();
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleMessage);
@@ -615,6 +621,7 @@ export function useDecryptionDownloadFlow() {
   const runRef = useRef<DecryptionDownloadRun | null>(null);
   const runIdRef = useRef(0);
   const nextFileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadCleanupRef = useRef<(() => void) | null>(null);
 
   useWorkerKeepAlive(status.phase === 'decrypting');
 
@@ -625,8 +632,16 @@ export function useDecryptionDownloadFlow() {
     }
   }
 
+  function clearDownloadFrame() {
+    if (downloadCleanupRef.current !== null) {
+      downloadCleanupRef.current();
+      downloadCleanupRef.current = null;
+    }
+  }
+
   function abortRun(message: string, returnToKeys = false) {
     clearNextFileTimer();
+    clearDownloadFrame();
     if (runRef.current) {
       runRef.current.cancelled = true;
       runRef.current = null;
@@ -671,10 +686,11 @@ export function useDecryptionDownloadFlow() {
     const file = run.files[run.fileIndex];
     if (!file || run.cancelled || runRef.current?.id !== run.id) return;
 
-    const id = crypto.randomUUID();
-    window.open(`/file?download=${id}`, '_self');
-
     try {
+      const id = crypto.randomUUID();
+      clearDownloadFrame();
+      downloadCleanupRef.current = triggerServiceWorkerDownload(`/file?download=${id}`);
+
       const worker = source ?? (await getActiveServiceWorker());
       const headerSize = headerBytesFor(run.fileKind);
       const cipherEnd = cipherEndFor(file, run.isSigned);
@@ -832,6 +848,12 @@ export function useDecryptionDownloadFlow() {
       case 'DECRYPTION_FAILED':
         abortRun('Decryption failed. The file may be corrupted or tampered with.', false);
         break;
+      case 'DOWNLOAD_STREAM_ERROR':
+        abortRun(
+          'Could not start the download stream. Check if your browser or an extension blocked the download, then try again.',
+          false,
+        );
+        break;
       default:
         break;
     }
@@ -844,10 +866,12 @@ export function useDecryptionDownloadFlow() {
       onWorkerMessage(event as MessageEvent);
     };
     navigator.serviceWorker.addEventListener('message', handleMessage);
+    navigator.serviceWorker.startMessages?.();
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', handleMessage);
       clearNextFileTimer();
+      clearDownloadFrame();
       if (runRef.current) {
         runRef.current.cancelled = true;
         runRef.current = null;

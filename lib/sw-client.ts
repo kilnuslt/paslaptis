@@ -1,5 +1,6 @@
 import type { SwCommand } from '@/types/sw.types';
 
+const READY_TIMEOUT_MS = 10_000;
 const CONTROLLER_WAIT_MS = 2000;
 
 export function postWorkerCommand(
@@ -12,6 +13,41 @@ export function postWorkerCommand(
     return;
   }
   worker.postMessage(command);
+}
+
+export function triggerServiceWorkerDownload(url: string): () => void {
+  const iframe = document.createElement('iframe');
+  iframe.hidden = true;
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.tabIndex = -1;
+  iframe.style.display = 'none';
+  iframe.src = url;
+  document.body.appendChild(iframe);
+
+  return () => {
+    iframe.remove();
+  };
+}
+
+function waitForReady(timeoutMs: number): Promise<ServiceWorkerRegistration> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(
+        new Error('Service worker did not become ready in time. Reload the page and try again.'),
+      );
+    }, timeoutMs);
+
+    navigator.serviceWorker.ready.then(
+      (registration) => {
+        clearTimeout(timer);
+        resolve(registration);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 function waitForController(timeoutMs: number): Promise<void> {
@@ -39,7 +75,7 @@ export async function getActiveServiceWorker(): Promise<ServiceWorker> {
     throw new Error('Service Workers are not supported in this browser.');
   }
 
-  const registration = await navigator.serviceWorker.ready;
+  const registration = await waitForReady(READY_TIMEOUT_MS);
   if (!registration.active) {
     throw new Error('Service worker is not active. Reload the page and try again.');
   }

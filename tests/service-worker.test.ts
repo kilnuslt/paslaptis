@@ -625,6 +625,9 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
     expect(intercepted.response?.headers.get('Content-Disposition')).toBe(
       `attachment; filename="headers${ENCRYPTED_FILE_EXTENSION}"`,
     );
+    expect(intercepted.response?.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(intercepted.response?.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(intercepted.response?.headers.get('Cache-Control')).toBe('no-store');
 
     await intercepted.response?.body?.cancel();
   });
@@ -782,6 +785,58 @@ describe('Service Worker lifecycle, fetch routing, and message validation', () =
     );
     expect(await testReplyPromise).toBe('DECRYPTION_TEST_PASSED');
     expect(testWaitUntil.length).toBeGreaterThan(0);
+  });
+
+  test('waits for delayed fetch stream (>300ms) instead of failing with stream does not exist', async () => {
+    const client = createMockClient('delayed-fetch-client');
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'delayed.txt',
+    });
+
+    const replyPromise = client.waitForReply();
+    const { waitUntilPromises } = dispatchMessage(
+      {
+        cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+        remotePublicKey: recipientKeys.publicKey,
+        chunk: SINGLE_PLAIN,
+        last: true,
+      },
+      client,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const delayedFetch = dispatchFetch(FILE_URL);
+    expect(delayedFetch.responded).toBe(true);
+    const streamPromise = consumeStream(delayedFetch.response!);
+
+    expect(await replyPromise).toBe('ENCRYPTION_FINISHED');
+    await Promise.all(waitUntilPromises);
+    const result = await streamPromise;
+    expect(result.ok).toBe(true);
+    expect(result.data.byteLength).toBe(
+      ASYMMETRIC_FILE_HEADER_BYTES + SINGLE_PLAIN.byteLength + STREAM_ABYTES,
+    );
+  });
+
+  test('reports DOWNLOAD_STREAM_ERROR instead of throwing unhandled rejection when stream is cancelled before write', async () => {
+    const client = createMockClient('cancelled-before-write-client');
+
+    await sendCommand(client, {
+      cmd: 'PREPARE_FILE_NAME_ENCRYPTION',
+      filename: 'cancelled-early.txt',
+    });
+    const fetchResult = dispatchFetch(FILE_URL);
+    await fetchResult.response!.body!.cancel();
+
+    const { reply } = await sendCommand(client, {
+      cmd: 'INIT_ASYMMETRIC_ENCRYPTION',
+      remotePublicKey: recipientKeys.publicKey,
+      chunk: SINGLE_PLAIN,
+      last: true,
+    });
+    expect(reply).toBe('DOWNLOAD_STREAM_ERROR');
   });
 });
 

@@ -4,7 +4,7 @@
   "private": true,
   "license": "GPL-2.0-only",
   "scripts": {
-    "dev": "next dev",
+    "dev": "bun build ./lib/service-worker.ts --outfile ./public/sw.js --target browser --minify && next dev",
     "build": "bun build ./lib/service-worker.ts --outfile ./public/sw.js --target browser --minify && next build",
     "start": "next start",
     "test": "bun test",

@@ -24,7 +24,7 @@ import {
   createFile,
   FakeServiceWorker,
   installMockServiceWorker,
-  mockWindowOpen,
+  mockDownloadIframes,
   removeServiceWorkerSupport,
   resetAllStores,
   screen,
@@ -44,19 +44,19 @@ const { publicKey: VALID_SIGNING_PUBLIC_KEY, secretKey: VALID_SIGNING_SECRET_KEY
 const CIPHER_CHUNK_SPAN = CHUNK_SIZE + STREAM_ABYTES;
 
 let sw: MockServiceWorkerHarness;
-let openMock: ReturnType<typeof mockWindowOpen>;
+let downloadMock: ReturnType<typeof mockDownloadIframes>;
 
 beforeEach(() => {
   resetAllStores();
   sw = installMockServiceWorker();
-  openMock = mockWindowOpen();
+  downloadMock = mockDownloadIframes();
 });
 
 afterEach(() => {
   cleanup();
   resetAllStores();
   sw.restore();
-  openMock.restore();
+  downloadMock.restore();
 });
 
 function getDropzoneFileInput(container: HTMLElement): HTMLInputElement {
@@ -916,9 +916,9 @@ describe('DecryptionTab — Step 2: Review & Download Flow (DtDownloadSection + 
     sw.dispatchReply('FILE_PREPARED_DECRYPTION');
 
     const init = await sw.waitForCommand('INIT_SYMMETRIC_DECRYPTION', offset);
-    expect(openMock.calls).toHaveLength(1);
-    expect(String(openMock.calls[0]!.url)).toMatch(/^\/file\?download=[0-9a-f-]{36}$/);
-    expect(openMock.calls[0]!.target).toBe('_self');
+    expect(downloadMock.calls).toHaveLength(1);
+    expect(downloadMock.calls[0]!.url).toMatch(/^\/file\?download=[0-9a-f-]{36}$/);
+    expect(downloadMock.calls[0]!.iframe.hidden).toBe(true);
     expect(init.command.password).toBe(VALID_PASSWORD);
     expect((init.command.fileHeader as ArrayBuffer).byteLength).toBe(SYMMETRIC_FILE_HEADER_BYTES);
     expect((init.command.chunk as ArrayBuffer).byteLength).toBe(STREAM_ABYTES + 64);
@@ -1051,8 +1051,10 @@ describe('DecryptionTab — Step 2: Review & Download Flow (DtDownloadSection + 
 
     sw.dispatchReply('FILE_PREPARED_DECRYPTION');
     await sw.waitForCommand('INIT_SYMMETRIC_DECRYPTION', offset + 3);
-    expect(openMock.calls).toHaveLength(2);
-    expect(openMock.calls[0]!.url).not.toBe(openMock.calls[1]!.url);
+    expect(downloadMock.calls).toHaveLength(2);
+    expect(downloadMock.calls[0]!.url).not.toBe(downloadMock.calls[1]!.url);
+    expect(downloadMock.calls[0]!.iframe.isConnected).toBe(false);
+    expect(downloadMock.calls[1]!.iframe.isConnected).toBe(true);
 
     sw.dispatchReply('DECRYPTION_FINISHED');
     expect(screen.getByText('Decryption complete')).toBeTruthy();
@@ -1073,6 +1075,11 @@ describe('DecryptionTab — Step 2: Review & Download Flow (DtDownloadSection + 
       {
         reply: 'DECRYPTION_FAILED',
         expectedMessage: 'Decryption failed. The file may be corrupted or tampered with.',
+      },
+      {
+        reply: 'DOWNLOAD_STREAM_ERROR',
+        expectedMessage:
+          'Could not start the download stream. Check if your browser or an extension blocked the download, then try again.',
       },
     ];
 

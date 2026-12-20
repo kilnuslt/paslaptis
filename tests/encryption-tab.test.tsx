@@ -22,7 +22,7 @@ import {
   installMockServiceWorker,
   mockBlobDownloads,
   mockClipboard,
-  mockWindowOpen,
+  mockDownloadIframes,
   removeServiceWorkerSupport,
   resetAllStores,
   screen,
@@ -40,13 +40,13 @@ const { publicKey: VALID_SIGNING_PUBLIC_KEY, secretKey: VALID_SIGNING_SECRET_KEY
   generateSigningKeys();
 
 let sw: MockServiceWorkerHarness;
-let openMock: ReturnType<typeof mockWindowOpen>;
+let downloadMock: ReturnType<typeof mockDownloadIframes>;
 let clipboardMock: ReturnType<typeof mockClipboard>;
 
 beforeEach(() => {
   resetAllStores();
   sw = installMockServiceWorker();
-  openMock = mockWindowOpen();
+  downloadMock = mockDownloadIframes();
   clipboardMock = mockClipboard();
 });
 
@@ -54,7 +54,7 @@ afterEach(() => {
   cleanup();
   resetAllStores();
   sw.restore();
-  openMock.restore();
+  downloadMock.restore();
   clipboardMock.restore();
 });
 
@@ -587,9 +587,9 @@ describe('EncryptionTab — Step 2: Review & Encryption Flow (EtDownloadSection 
     sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
 
     const init = await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION');
-    expect(openMock.calls).toHaveLength(1);
-    expect(String(openMock.calls[0]!.url)).toMatch(/^\/file\?download=[0-9a-f-]{36}$/);
-    expect(openMock.calls[0]!.target).toBe('_self');
+    expect(downloadMock.calls).toHaveLength(1);
+    expect(downloadMock.calls[0]!.url).toMatch(/^\/file\?download=[0-9a-f-]{36}$/);
+    expect(downloadMock.calls[0]!.iframe.hidden).toBe(true);
 
     expect(init.command.password).toBe(VALID_PASSWORD);
     expect(init.command.last).toBe(true);
@@ -746,8 +746,10 @@ describe('EncryptionTab — Step 2: Review & Encryption Flow (EtDownloadSection 
 
     sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
     await sw.waitForCommand('INIT_ASYMMETRIC_ENCRYPTION', 3);
-    expect(openMock.calls).toHaveLength(2);
-    expect(openMock.calls[0]!.url).not.toBe(openMock.calls[1]!.url);
+    expect(downloadMock.calls).toHaveLength(2);
+    expect(downloadMock.calls[0]!.url).not.toBe(downloadMock.calls[1]!.url);
+    expect(downloadMock.calls[0]!.iframe.isConnected).toBe(false);
+    expect(downloadMock.calls[1]!.iframe.isConnected).toBe(true);
 
     sw.dispatchReply('ENCRYPTION_FINISHED');
 
@@ -863,6 +865,22 @@ describe('EncryptionTab — Error handling, retries, guards & unmount cleanup', 
     sw.dispatchReply('INVALID_REMOTE_PUBLIC_KEY');
 
     expect(screen.getByText("The recipient's public key is invalid.")).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry encryption' })).toBeTruthy();
+
+    // DOWNLOAD_STREAM_ERROR exits encrypting phase, removes iframe, and allows retry
+    fireEvent.click(screen.getByRole('button', { name: 'Retry encryption' }));
+    await sw.waitForCommand('PREPARE_FILE_NAME_ENCRYPTION', 3);
+    sw.dispatchReply('FILE_PREPARED_ENCRYPTION');
+    await sw.waitForCommand('INIT_SYMMETRIC_ENCRYPTION', 4);
+    expect(downloadMock.calls.at(-1)!.iframe.isConnected).toBe(true);
+
+    sw.dispatchReply('DOWNLOAD_STREAM_ERROR');
+    expect(
+      screen.getByText(
+        'Could not start the download stream. Check if your browser or an extension blocked the download, then try again.',
+      ),
+    ).toBeTruthy();
+    expect(downloadMock.calls.at(-1)!.iframe.isConnected).toBe(false);
     expect(screen.getByRole('button', { name: 'Retry encryption' })).toBeTruthy();
   });
 

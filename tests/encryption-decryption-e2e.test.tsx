@@ -8,6 +8,7 @@ import {
   createFile,
   FakeServiceWorker,
   mockBlobDownloads,
+  mockDownloadIframes,
   resetAllStores,
   screen,
   selectFilesInInput,
@@ -57,7 +58,6 @@ function extractFilenameFromHeader(contentDisposition: string): string {
 function installRealSwBridge() {
   const savedServiceWorkerGlobal = Object.getOwnPropertyDescriptor(globalThis, 'ServiceWorker');
   const savedNavigatorSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
-  const savedWindowOpen = window.open;
 
   const pageListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
   const downloadPromises: Array<Promise<CapturedDownload>> = [];
@@ -126,8 +126,8 @@ function installRealSwBridge() {
     },
   });
 
-  window.open = ((url?: string | URL) => {
-    const targetUrl = typeof url === 'string' ? `${ORIGIN}${url}` : String(url);
+  const downloadIframes = mockDownloadIframes((url) => {
+    const targetUrl = `${ORIGIN}${url}`;
     let capturedResponse: Response | undefined;
     const fetchEvent = {
       request: new Request(targetUrl),
@@ -150,8 +150,7 @@ function installRealSwBridge() {
         })),
       );
     }
-    return null;
-  }) as typeof window.open;
+  });
 
   return {
     async collectDownloads(): Promise<CapturedDownload[]> {
@@ -160,7 +159,7 @@ function installRealSwBridge() {
       return results;
     },
     restore() {
-      window.open = savedWindowOpen;
+      downloadIframes.restore();
       if (savedNavigatorSw) {
         Object.defineProperty(navigator, 'serviceWorker', savedNavigatorSw);
       } else {
