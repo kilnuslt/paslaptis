@@ -55,7 +55,7 @@ There are a few technical and user-related implications to keep in mind.
 - **Key custody:** lost keys and passwords cannot be recovered. Back up your keys securely.
 
 ### Reporting a Vulnerability
- 
+
 Please report security issues privately to paslaptis-security.outline756@passinbox.com.
 
 ## License

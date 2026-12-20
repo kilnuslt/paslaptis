@@ -878,12 +878,7 @@ async function initAsymmetricDecryption(
   await startDecryption(client, opening, chunk, last);
 }
 
-function writePlainChunk(
-  client: Client,
-  chunk: Binary,
-  last: boolean,
-  notifyOnError = true,
-): void {
+function writePlainChunk(client: Client, chunk: Binary, last: boolean, notifyOnError = true): void {
   const state = streamState('pull');
   let message: Uint8Array | undefined;
   try {
