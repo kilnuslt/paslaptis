@@ -5,7 +5,6 @@ import {
   PasswordInputControl,
   PasswordInputToggle,
 } from '@ui-sdk/react/password-input';
-import { ZxcvbnFactory } from '@zxcvbn-ts/core';
 import { cn } from 'cn';
 import { EyeIcon, EyeOffIcon, WandSparklesIcon } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
@@ -20,20 +19,27 @@ import { Field, FieldDescription, FieldLabel } from './ui/field';
 import { InputGroupAddon, InputGroupTooltipButton } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-export default function EtKeySectionPassword() {
-  const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
+import type { ZxcvbnFactory, ZxcvbnResult } from '@zxcvbn-ts/core';
 
-  const password = useEncryptionStore((s) => s.password);
-  const setPassword = useEncryptionStore((s) => s.setPassword);
+const STRENGTH_TEXT_CLASSES: Record<number, string> = {
+  1: 'text-red-500/80',
+  2: 'text-amber-500/80',
+  3: 'text-emerald-600',
+  4: 'text-success',
+};
 
-  const [passwordVisible, setPasswordVisible] = useState(false);
+const STRENGTH_INDICATOR_CLASSES: Record<number, string> = {
+  1: 'bg-red-500/80',
+  2: 'bg-amber-500/80',
+  3: 'bg-emerald-600',
+  4: 'bg-emerald-500',
+};
+
+function usePasswordEvaluator(enabled: boolean): ZxcvbnFactory | null {
   const [evaluator, setEvaluator] = useState<ZxcvbnFactory | null>(null);
-  const zxcvbnResult = password && evaluator ? evaluator.check(password) : null;
-  const entropy = zxcvbnResult ? getEntropyBits(zxcvbnResult) : 0;
-  const score = zxcvbnResult?.score ?? 0;
 
   useEffect(() => {
-    if (encryptionMethod !== 'passwordKey' || evaluator) return;
+    if (!enabled || evaluator) return;
     let cancelled = false;
     void loadPasswordEvaluator()
       .then((instance) => {
@@ -43,7 +49,58 @@ export default function EtKeySectionPassword() {
     return () => {
       cancelled = true;
     };
-  }, [encryptionMethod, evaluator]);
+  }, [enabled, evaluator]);
+
+  return evaluator;
+}
+
+function PasswordStrengthMeter({ zxcvbnResult }: { zxcvbnResult: ZxcvbnResult | null }) {
+  const entropy = zxcvbnResult ? getEntropyBits(zxcvbnResult) : 0;
+  const score = zxcvbnResult?.score ?? 0;
+
+  return (
+    <Meter
+      value={score}
+      min={0}
+      max={4}
+      getValueLabel={(val) => `${STRENGTH_LABELS[val] ?? 'Very weak'}, ${entropy} bits of entropy`}
+      className="flex flex-col gap-1.5"
+    >
+      <div className="flex items-center justify-between text-xs">
+        <MeterLabel className="text-muted-foreground">Password strength</MeterLabel>
+        <MeterValue className="font-medium tabular-nums">
+          {zxcvbnResult ? (
+            <>
+              {`${entropy} bits · `}
+              <span className={cn('text-mist-500 transition-colors', STRENGTH_TEXT_CLASSES[score])}>
+                {STRENGTH_LABELS[score]}
+              </span>
+            </>
+          ) : (
+            'Checking…'
+          )}
+        </MeterValue>
+      </div>
+      <MeterTrack className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+        <MeterIndicator
+          className={cn(
+            'h-full rounded-full bg-mist-500 transition-[width,background-color] duration-200',
+            STRENGTH_INDICATOR_CLASSES[score],
+          )}
+        />
+      </MeterTrack>
+    </Meter>
+  );
+}
+
+export default function EtKeySectionPassword() {
+  const encryptionMethod = useEncryptionStore((s) => s.encryptionMethod);
+  const password = useEncryptionStore((s) => s.password);
+  const setPassword = useEncryptionStore((s) => s.setPassword);
+
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const evaluator = usePasswordEvaluator(encryptionMethod === 'passwordKey');
+  const zxcvbnResult = password && evaluator ? evaluator.check(password) : null;
 
   return (
     <>
@@ -103,50 +160,7 @@ export default function EtKeySectionPassword() {
         </PasswordInput>
         <div className="min-h-7">
           {password ? (
-            <Meter
-              value={zxcvbnResult ? score : 0}
-              min={0}
-              max={4}
-              getValueLabel={(val) =>
-                `${STRENGTH_LABELS[val] ?? 'Very weak'}, ${entropy} bits of entropy`
-              }
-              className="flex flex-col gap-1.5"
-            >
-              <div className="flex items-center justify-between text-xs">
-                <MeterLabel className="text-muted-foreground">Password strength</MeterLabel>
-                <MeterValue className="font-medium tabular-nums">
-                  {zxcvbnResult ? (
-                    <>
-                      {`${entropy} bits · `}
-                      <span
-                        className={cn(
-                          'text-mist-500 transition-colors',
-                          score === 1 && 'text-red-500/80',
-                          score === 2 && 'text-amber-500/80',
-                          score === 3 && 'text-emerald-600',
-                          score === 4 && 'text-success',
-                        )}
-                      >
-                        {STRENGTH_LABELS[score]}
-                      </span>
-                    </>
-                  ) : (
-                    'Checking…'
-                  )}
-                </MeterValue>
-              </div>
-              <MeterTrack className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <MeterIndicator
-                  className={cn(
-                    'h-full rounded-full bg-mist-500 transition-[width,background-color] duration-200',
-                    score === 1 && 'bg-red-500/80',
-                    score === 2 && 'bg-amber-500/80',
-                    score === 3 && 'bg-emerald-600',
-                    score === 4 && 'bg-emerald-500',
-                  )}
-                />
-              </MeterTrack>
-            </Meter>
+            <PasswordStrengthMeter zxcvbnResult={zxcvbnResult} />
           ) : (
             <FieldDescription className="text-sm">
               Choose a strong password of at least {MIN_PASSWORD_LENGTH} characters, or generate

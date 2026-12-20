@@ -1,16 +1,17 @@
 'use client';
 
 import { useMemo } from 'react';
-import { AlertCircleIcon, LoaderCircleIcon } from 'lucide-react';
+import { LoaderCircleIcon } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
 import { isValidSecretKeyFormat, validateSigningPublicKey } from '@/lib/crypto';
 import { useTestDecryptionFlow } from '@/lib/hooks/use-decryption-flow';
 import { useDecryptionStore } from '@/lib/store';
+import { getBusyButtonText } from '@/lib/utils';
 import DtKeySectionDs from './dt-key-section-ds';
+import DtKeySectionFileErrorAlert from './dt-key-section-file-error-alert';
 import DtKeySectionPassword from './dt-key-section-password';
 import DtKeySectionPrivate from './dt-key-section-private';
 import SharedNavigationButtons from './shared-navigation-buttons';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { FieldGroup } from '@/components/ui/field';
 
 export default function DtKeySection({
@@ -29,10 +30,8 @@ export default function DtKeySection({
 
   const { status, startTest, clearError } = useTestDecryptionFlow(handleNext);
 
-  const isVerifying = status.phase === 'verifying';
-  const isTesting = status.phase === 'testing';
-  const isBusy = isVerifying || isTesting;
-  const hasFileError = status.phase === 'error' && status.kind === 'file';
+  const busyButtonText = getBusyButtonText(status, fileKind);
+  const isBusy = busyButtonText !== null;
 
   const isCredentialValid = useMemo(() => {
     if (fileKind === 'asymmetric') {
@@ -48,25 +47,10 @@ export default function DtKeySection({
     );
   }, [isSigned, signatureIgnored, signingPublicKey]);
 
-  const nextLabel = isVerifying ? (
+  const nextLabel = busyButtonText ? (
     <>
       <LoaderCircleIcon className="animate-spin" aria-hidden="true" />
-      {status.totalFiles > 1
-        ? `Verifying signature ${status.fileIndex + 1}/${status.totalFiles}…`
-        : status.percent !== null
-          ? `Verifying signature (${status.percent}%)…`
-          : 'Verifying signature…'}
-    </>
-  ) : isTesting ? (
-    <>
-      <LoaderCircleIcon className="animate-spin" aria-hidden="true" />
-      {fileKind === 'asymmetric'
-        ? status.totalFiles > 1
-          ? `Testing key ${status.fileIndex + 1}/${status.totalFiles}…`
-          : 'Testing key…'
-        : status.totalFiles > 1
-          ? `Testing password ${status.fileIndex + 1}/${status.totalFiles}…`
-          : 'Testing password…'}
+      {busyButtonText}
     </>
   ) : (
     'Next'
@@ -89,21 +73,7 @@ export default function DtKeySection({
 
         <DtKeySectionDs status={status} onClearError={clearError} />
 
-        {hasFileError ? (
-          <Alert variant="destructive">
-            <AlertCircleIcon aria-hidden="true" />
-            <AlertTitle>Cannot decrypt file</AlertTitle>
-            <AlertDescription>
-              {status.message}
-              {status.fileName ? (
-                <>
-                  <br />
-                  <strong>{status.fileName}</strong>
-                </>
-              ) : null}
-            </AlertDescription>
-          </Alert>
-        ) : null}
+        <DtKeySectionFileErrorAlert status={status} />
 
         <SharedNavigationButtons
           back={handleBack}

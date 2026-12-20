@@ -1,17 +1,15 @@
 'use client';
 
 import { ChangeEvent, useMemo, useRef, useState } from 'react';
-import { CheckIcon, EyeIcon, EyeOffIcon, PaperclipIcon, XIcon } from 'lucide-react';
 import { isValidSecretKeyFormat } from '@/lib/crypto';
 import { useDecryptionStore } from '@/lib/store';
-import { parsePemKey } from '@/lib/utils';
-import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { parsePemKey, readPrivateKeyFile } from '@/lib/utils';
+import DtKeySectionPrivateFeedback from './dt-key-section-private-feedback';
+import DtKeySectionPrivateKeyActions from './dt-key-section-private-key-actions';
+import { Field, FieldLabel } from './ui/field';
+import { InputGroup, InputGroupInput } from './ui/input-group';
 
 import type { TestDecryptionStatus } from '@/types/sw-client.types';
-
-const MAX_KEY_FILE_BYTES = 5000;
 
 export default function DtKeySectionPrivate({
   status,
@@ -33,29 +31,24 @@ export default function DtKeySectionPrivate({
     () => hasSecretKey && isValidSecretKeyFormat(secretKey),
     [hasSecretKey, secretKey],
   );
-  const isSecretKeyInvalid = hasSecretKey && !isSecretKeyValid;
   const hasCredentialError = status.phase === 'error' && status.kind === 'credential';
-  const hasError = isSecretKeyInvalid || Boolean(keyFileError) || hasCredentialError;
+  const hasError =
+    (hasSecretKey && !isSecretKeyValid) || Boolean(keyFileError) || hasCredentialError;
 
   async function handlePrivateKeyFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (!file) return;
 
-    if (file.size > MAX_KEY_FILE_BYTES) {
-      setKeyFileError('Key file is too large (max 5KB).');
+    const result = await readPrivateKeyFile(file);
+    if ('error' in result) {
+      setKeyFileError(result.error);
       return;
     }
 
-    try {
-      const content = (await file.text()).trim();
-      const parsed = parsePemKey(content, 'private');
-      setKeyFileError(null);
-      onClearError();
-      setSecretKey(parsed ? parsed.key : content);
-    } catch {
-      setKeyFileError('Could not read the selected key file.');
-    }
+    setKeyFileError(null);
+    onClearError();
+    setSecretKey(result.key);
   }
 
   return (
@@ -90,77 +83,26 @@ export default function DtKeySectionPrivate({
             setSecretKey(parsed ? parsed.key : value);
           }}
         />
-        <InputGroupAddon align="inline-end" className="gap-0">
-          {secretKey ? (
-            <>
-              <Tooltip>
-                <TooltipTrigger
-                  aria-label={secretKeyVisible ? 'Hide private key' : 'Show private key'}
-                  aria-pressed={secretKeyVisible}
-                  render={<InputGroupButton size="icon-xs" disabled={isBusy} />}
-                  onClick={() => setSecretKeyVisible((visible) => !visible)}
-                >
-                  {secretKeyVisible ? (
-                    <EyeOffIcon aria-hidden="true" />
-                  ) : (
-                    <EyeIcon aria-hidden="true" />
-                  )}
-                </TooltipTrigger>
-                <TooltipContent side="top">
-                  {secretKeyVisible ? 'Hide private key' : 'Show private key'}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  aria-label="Clear private key"
-                  render={<InputGroupButton size="icon-xs" disabled={isBusy} />}
-                  onClick={() => {
-                    setSecretKey('');
-                    setKeyFileError(null);
-                    onClearError();
-                  }}
-                >
-                  <XIcon aria-hidden="true" />
-                </TooltipTrigger>
-                <TooltipContent side="top">Clear private key</TooltipContent>
-              </Tooltip>
-            </>
-          ) : null}
-          <Tooltip>
-            <TooltipTrigger
-              aria-label="Load private key from file"
-              render={<InputGroupButton size="icon-xs" disabled={isBusy} />}
-              onClick={() => keyFileInputRef.current?.click()}
-            >
-              <PaperclipIcon aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent side="top">Load .pem file</TooltipContent>
-          </Tooltip>
-        </InputGroupAddon>
+        <DtKeySectionPrivateKeyActions
+          hasValue={Boolean(secretKey)}
+          visible={secretKeyVisible}
+          disabled={isBusy}
+          onToggleVisible={() => setSecretKeyVisible((visible) => !visible)}
+          onClear={() => {
+            setSecretKey('');
+            setKeyFileError(null);
+            onClearError();
+          }}
+          onLoadFile={() => keyFileInputRef.current?.click()}
+        />
       </InputGroup>
       <div className="min-h-7">
-        {keyFileError ? (
-          <FieldError>{keyFileError}</FieldError>
-        ) : hasCredentialError ? (
-          <FieldError>
-            {status.message}
-            {status.fileName ? ` (${status.fileName})` : ''}
-          </FieldError>
-        ) : !hasSecretKey ? (
-          <FieldDescription className="flex">
-            Enter the private key matching the public key used to encrypt these files.
-          </FieldDescription>
-        ) : isSecretKeyValid ? (
-          <FieldDescription className="flex items-center gap-1.5 text-success">
-            <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            Valid private key
-          </FieldDescription>
-        ) : (
-          <FieldError className="flex items-center gap-1.5">
-            <XIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            Invalid private key. Paste a valid MLKEM1024-P384 private key or load a .pem file.
-          </FieldError>
-        )}
+        <DtKeySectionPrivateFeedback
+          keyFileError={keyFileError}
+          status={status}
+          hasSecretKey={hasSecretKey}
+          isSecretKeyValid={isSecretKeyValid}
+        />
       </div>
     </Field>
   );
