@@ -3,7 +3,7 @@
 import { formatFileSize } from '@ui-sdk/core/file-input';
 import { FileIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
-import { toDecryptedFilename } from '@/lib/utils';
+import { getFileKey, toDecryptedFilename } from '@/lib/utils';
 
 export default function DtDownloadSectionReview() {
   const files = useDecryptionFileStore((s) => s.files);
@@ -60,7 +60,7 @@ export default function DtDownloadSectionReview() {
       >
         {files.map((file, index) => (
           <li
-            key={`${file.name}:${file.size}:${file.lastModified}:${index}`}
+            key={getFileKey(file)}
             className="flex items-center gap-2.5 border-t px-3 py-2 first:border-t-0"
           >
             <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
