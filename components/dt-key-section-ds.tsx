@@ -1,18 +1,18 @@
 'use client';
 
 import { ChangeEvent, useMemo, useRef, useState } from 'react';
-import { CheckIcon, PaperclipIcon, ShieldCheckIcon, ShieldOffIcon, XIcon } from 'lucide-react';
+import { PaperclipIcon, ShieldCheckIcon, XIcon } from 'lucide-react';
 import { validateSigningPublicKey } from '@/lib/crypto';
 import { useDecryptionFileStore, useDecryptionStore } from '@/lib/store';
-import { parsePemKey } from '@/lib/utils';
+import { parsePemKey, readSigningPublicKeyFile } from '@/lib/utils';
+import DtKeySectionDsFeedback from './dt-key-section-ds-feedback';
+import DtKeySectionDsIgnoredNotice from './dt-key-section-ds-ignored-notice';
 import { Button } from './ui/button';
-import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field';
+import { Field, FieldLabel } from './ui/field';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 import type { TestDecryptionStatus } from '@/types/sw-client.types';
-
-const MAX_SIGNING_PUBLIC_KEY_FILE_BYTES = 10_000;
 
 export default function DtKeySectionDs({
   status,
@@ -38,9 +38,9 @@ export default function DtKeySectionDs({
     () => hasSigningKey && Boolean(validateSigningPublicKey(signingPublicKey)),
     [hasSigningKey, signingPublicKey],
   );
-  const isSigningKeyInvalid = hasSigningKey && !isSigningKeyValid;
   const hasSignatureError = status.phase === 'error' && status.kind === 'signature';
-  const hasError = isSigningKeyInvalid || Boolean(keyFileError) || hasSignatureError;
+  const hasError =
+    (hasSigningKey && !isSigningKeyValid) || Boolean(keyFileError) || hasSignatureError;
 
   if (!isSigned) return null;
 
@@ -49,52 +49,28 @@ export default function DtKeySectionDs({
     event.currentTarget.value = '';
     if (!file) return;
 
-    if (file.size > MAX_SIGNING_PUBLIC_KEY_FILE_BYTES) {
-      setKeyFileError('Key file is too large (max 10KB).');
+    const result = await readSigningPublicKeyFile(file);
+    if ('error' in result) {
+      setKeyFileError(result.error);
       return;
     }
 
-    try {
-      const content = (await file.text()).trim();
-      const parsed = parsePemKey(content, 'signingPublic');
-      setKeyFileError(null);
-      setSignatureVerified(false);
-      onClearError();
-      setSigningPublicKey(parsed ? parsed.key : content);
-    } catch {
-      setKeyFileError('Could not read the selected key file.');
-    }
+    setKeyFileError(null);
+    setSignatureVerified(false);
+    onClearError();
+    setSigningPublicKey(result.key);
   }
 
   if (signatureIgnored) {
     return (
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-input bg-muted/30 p-3">
-        <div className="flex items-start gap-2.5">
-          <ShieldOffIcon
-            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-            aria-hidden="true"
-          />
-          <div className="flex flex-col gap-0.5">
-            <p className="text-sm font-medium">Digital signature ignored</p>
-            <p className="text-xs text-muted-foreground">
-              Decrypting without verifying the author.
-            </p>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={isBusy}
-          onClick={() => {
-            setSignatureIgnored(false);
-            setSignatureVerified(false);
-            onClearError();
-          }}
-        >
-          Verify
-        </Button>
-      </div>
+      <DtKeySectionDsIgnoredNotice
+        isBusy={isBusy}
+        onVerify={() => {
+          setSignatureIgnored(false);
+          setSignatureVerified(false);
+          onClearError();
+        }}
+      />
     );
   }
 
@@ -181,29 +157,13 @@ export default function DtKeySectionDs({
           </InputGroupAddon>
         </InputGroup>
         <div className="min-h-7">
-          {keyFileError ? (
-            <FieldError>{keyFileError}</FieldError>
-          ) : hasSignatureError ? (
-            <FieldError>
-              {status.message}
-              {status.fileName ? ` (${status.fileName})` : ''}
-            </FieldError>
-          ) : !hasSigningKey ? (
-            <FieldDescription className="text-sm">
-              {fileCount === 1 ? 'This file is' : 'These files are'} digitally signed. Enter the
-              author&apos;s ML-DSA-87 public key to verify authenticity, or click Ignore to skip.
-            </FieldDescription>
-          ) : isSigningKeyValid ? (
-            <FieldDescription className="flex items-center gap-1.5 text-success">
-              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Valid ML-DSA-87 public key
-            </FieldDescription>
-          ) : (
-            <FieldError className="flex items-center gap-1.5">
-              <XIcon className="size-3.5 shrink-0" aria-hidden="true" />
-              Invalid signing public key. Paste a valid ML-DSA-87 public key or load a .pem file.
-            </FieldError>
-          )}
+          <DtKeySectionDsFeedback
+            keyFileError={keyFileError}
+            status={status}
+            hasSigningKey={hasSigningKey}
+            isSigningKeyValid={isSigningKeyValid}
+            fileCount={fileCount}
+          />
         </div>
       </Field>
     </div>

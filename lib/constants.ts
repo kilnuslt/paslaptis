@@ -28,6 +28,8 @@ export const ASYMMETRIC_FILE_HEADER_BYTES =
   FILE_PREFIX_BYTES + KEM_CIPHERTEXT_BYTES + STREAM_HEADER_BYTES;
 
 export const MIN_PASSWORD_LENGTH = 12;
+export const MAX_KEY_FILE_BYTES = 5000;
+export const MAX_SIGNING_KEY_FILE_BYTES = 10_000;
 export const TRANSFORM_TRANSITION = {
   duration: 0.3,
   ease: [0.22, 1, 0.36, 1] as const,

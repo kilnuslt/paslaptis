@@ -4,8 +4,13 @@ import {
   FILE_EXTENSION_BYTES,
   FILE_FORMAT_VERSION_BYTES,
   FILE_PREFIX_BYTES,
+  MAX_KEY_FILE_BYTES,
+  MAX_SIGNING_KEY_FILE_BYTES,
   SIGNATURE_BYTES,
 } from './constants';
+
+import type { TestDecryptionStatus } from '@/types/sw-client.types';
+import type { FileKind } from '@/types/sw.types';
 
 export { cn } from 'cn';
 
@@ -230,6 +235,77 @@ export function getFileKey(file: File): string {
     fileKeys.set(file, key);
   }
   return key;
+}
+
+export async function readSigningSecretKeyFile(
+  file: File,
+): Promise<{ key: string } | { error: string }> {
+  if (file.size > MAX_SIGNING_KEY_FILE_BYTES) {
+    return { error: 'Key file is too large (max 10KB).' };
+  }
+
+  try {
+    const content = (await file.text()).trim();
+    const parsed = parsePemKey(content, 'signingPrivate');
+    return { key: parsed ? parsed.key : content };
+  } catch {
+    return { error: 'Could not read the selected key file.' };
+  }
+}
+
+export async function readSigningPublicKeyFile(
+  file: File,
+): Promise<{ key: string } | { error: string }> {
+  if (file.size > MAX_SIGNING_KEY_FILE_BYTES) {
+    return { error: 'Key file is too large (max 10KB).' };
+  }
+
+  try {
+    const content = (await file.text()).trim();
+    const parsed = parsePemKey(content, 'signingPublic');
+    return { key: parsed ? parsed.key : content };
+  } catch {
+    return { error: 'Could not read the selected key file.' };
+  }
+}
+
+export async function readPrivateKeyFile(file: File): Promise<{ key: string } | { error: string }> {
+  if (file.size > MAX_KEY_FILE_BYTES) {
+    return { error: 'Key file is too large (max 5KB).' };
+  }
+
+  try {
+    const content = (await file.text()).trim();
+    const parsed = parsePemKey(content, 'private');
+    return { key: parsed ? parsed.key : content };
+  } catch {
+    return { error: 'Could not read the selected key file.' };
+  }
+}
+
+export function getBusyButtonText(
+  status: TestDecryptionStatus,
+  fileKind: FileKind | null,
+): string | null {
+  if (status.phase === 'verifying') {
+    if (status.totalFiles > 1) {
+      return `Verifying signature ${status.fileIndex + 1}/${status.totalFiles}…`;
+    }
+    if (status.percent !== null) {
+      return `Verifying signature (${status.percent}%)…`;
+    }
+    return 'Verifying signature…';
+  }
+
+  if (status.phase === 'testing') {
+    const target = fileKind === 'asymmetric' ? 'key' : 'password';
+    if (status.totalFiles > 1) {
+      return `Testing ${target} ${status.fileIndex + 1}/${status.totalFiles}…`;
+    }
+    return `Testing ${target}…`;
+  }
+
+  return null;
 }
 
 export function startFileDownload(data: any, filename: string, mime?: string) {
