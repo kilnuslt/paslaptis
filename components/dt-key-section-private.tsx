@@ -74,6 +74,8 @@ export default function DtKeySectionPrivate({
         type="file"
         accept=".key,.pem,.private,.txt,application/x-pem-file,text/plain"
         className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
         disabled={isBusy}
         onChange={(event) => void handlePrivateKeyFileChange(event)}
       />

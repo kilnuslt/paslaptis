@@ -127,6 +127,8 @@ export default function DtKeySectionDs({
           type="file"
           accept=".pem,.public,.txt,application/x-pem-file,text/plain"
           className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
           disabled={isBusy}
           onChange={(event) => void handlePublicKeyFileChange(event)}
         />
