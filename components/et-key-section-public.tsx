@@ -68,6 +68,8 @@ export default function EtKeySectionPublic() {
           type="file"
           accept=".pem,.public,.txt,application/x-pem-file,text/plain"
           className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
           onChange={(event) => void handlePublicKeyFileChange(event)}
         />
         <InputGroup>

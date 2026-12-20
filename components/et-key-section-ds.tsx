@@ -125,6 +125,8 @@ export default function EtKeySectionDs() {
               type="file"
               accept=".key,.pem,.private,.txt,application/x-pem-file,text/plain"
               className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
               onChange={(event) => void handleSigningKeyFileChange(event)}
             />
             <InputGroup>
