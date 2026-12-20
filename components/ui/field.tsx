@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
 import { CheckIcon, DownloadIcon } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, LazyMotion, domAnimation } from 'motion/react';
+import * as m from 'motion/react-m';
 import {
   InputGroup,
   InputGroupAddon,
@@ -293,21 +294,23 @@ function CopyableKeyField({
           aria-atomic="true"
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
         >
-          <AnimatePresence>
-            {copied ? (
-              <motion.span
-                key="copied"
-                initial={{ opacity: 0, scale: 0.94 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] as const }}
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground select-none"
-              >
-                <CheckIcon className="size-3.5 text-success" aria-hidden="true" />
-                Copied!
-              </motion.span>
-            ) : null}
-          </AnimatePresence>
+          <LazyMotion features={domAnimation} strict>
+            <AnimatePresence>
+              {copied ? (
+                <m.span
+                  key="copied"
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] as const }}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground select-none"
+                >
+                  <CheckIcon className="size-3.5 text-success" aria-hidden="true" />
+                  Copied!
+                </m.span>
+              ) : null}
+            </AnimatePresence>
+          </LazyMotion>
         </div>
         {value ? (
           <InputGroupAddon align="inline-end">
