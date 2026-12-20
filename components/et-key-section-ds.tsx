@@ -4,7 +4,6 @@ import { ShieldCheckIcon } from 'lucide-react';
 import { useEncryptionStore } from '@/lib/store';
 import { cn } from '@/lib/utils';
 import EtKeySectionDsKeyPanel from './et-key-section-ds-key-panel';
-import EtKeySectionDsKeyPanel from './et-key-section-ds-key-panel';
 import { Checkbox } from './ui/checkbox';
 
 export default function EtKeySectionDs() {

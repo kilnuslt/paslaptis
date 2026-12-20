@@ -15,7 +15,6 @@ import {
   FileSpreadsheetIcon,
   FileTerminalIcon,
   FileTextIcon,
-  FileTypeIcon,
   FileVideoCameraIcon,
   TrashIcon,
 } from 'lucide-react';

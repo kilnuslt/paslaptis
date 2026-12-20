@@ -97,7 +97,7 @@ export default function EtDownloadSection({
         runRef.current = null;
       }
     };
-  }, []);
+  }, [clearNextFileTimer, clearDownloadFrame, runRef]);
 
   if (status.phase === 'completed')
     return <EtDownloadSectionCompleted status={status} setStep={setStep} />;
