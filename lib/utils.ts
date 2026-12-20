@@ -220,6 +220,18 @@ export function extractKeyBase64(input: string, expectedType: PemKeyType): strin
 
 // ui utils
 
+const fileKeys = new WeakMap<File, string>();
+let fileKeyCounter = 0;
+
+export function getFileKey(file: File): string {
+  let key = fileKeys.get(file);
+  if (!key) {
+    key = `file-${++fileKeyCounter}`;
+    fileKeys.set(file, key);
+  }
+  return key;
+}
+
 export function startFileDownload(data: any, filename: string, mime?: string) {
   const blob = new Blob([data], { type: mime || 'application/octet-stream' });
 

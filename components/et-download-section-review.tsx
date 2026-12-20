@@ -1,7 +1,7 @@
 import { formatFileSize } from '@ui-sdk/core/file-input';
 import { FileIcon, KeyRoundIcon, LockIcon, ShieldCheckIcon } from 'lucide-react';
 import { useEncryptionStore, useFileStore } from '@/lib/store';
-import { toEncryptedFilename } from '@/lib/utils';
+import { getFileKey, toEncryptedFilename } from '@/lib/utils';
 
 export default function EtDownloadSectionReview() {
   const files = useFileStore((s) => s.files);
@@ -47,9 +47,9 @@ export default function EtDownloadSectionReview() {
         aria-label="Files to encrypt"
         className="max-h-48 overflow-y-auto rounded-lg border bg-background text-sm"
       >
-        {files.map((file, index) => (
+        {files.map((file) => (
           <li
-            key={`${file.name}:${file.size}:${file.lastModified}:${index}`}
+            key={getFileKey(file)}
             className="flex items-center gap-2.5 border-t px-3 py-2 first:border-t-0"
           >
             <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
