@@ -9,7 +9,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from 'lucide-react';
-import { validateSigningSecretKey } from '@/lib/crypto';
+import { isValidSigningSecretKeyFormat } from '@/lib/crypto';
 import { useEncryptionStore } from '@/lib/store';
 import { cn, parsePemKey } from '@/lib/utils';
 import SharedKeyPairGeneration from './shared-key-pair-generation';
@@ -20,13 +20,6 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 const MAX_SIGNING_KEY_FILE_BYTES = 10_000;
-
-export function isValidSigningSecretKeyFormat(secretKey: string): boolean {
-  const parsed = validateSigningSecretKey(secretKey);
-  if (!parsed) return false;
-  parsed.fill(0);
-  return true;
-}
 
 export default function EtKeySectionDs() {
   const signingEnabled = useEncryptionStore((s) => s.signingEnabled);

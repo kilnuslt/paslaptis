@@ -3,12 +3,12 @@
 import { useMemo } from 'react';
 import { AlertCircleIcon, LoaderCircleIcon } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '@/lib/constants';
-import { validateSigningPublicKey } from '@/lib/crypto';
+import { isValidSecretKeyFormat, validateSigningPublicKey } from '@/lib/crypto';
 import { useTestDecryptionFlow } from '@/lib/hooks/use-decryption-flow';
 import { useDecryptionStore } from '@/lib/store';
 import DtKeySectionDs from './dt-key-section-ds';
 import DtKeySectionPassword from './dt-key-section-password';
-import DtKeySectionPrivate, { isValidSecretKeyFormat } from './dt-key-section-private';
+import DtKeySectionPrivate from './dt-key-section-private';
 import SharedNavigationButtons from './shared-navigation-buttons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { FieldGroup } from '@/components/ui/field';
