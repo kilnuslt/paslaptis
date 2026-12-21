@@ -11,6 +11,7 @@ export default function Header() {
           height={40}
           className="pointer-events-none h-10 w-62.5 cursor-default select-none"
           preload
+          fetchPriority="high"
         />
         <div
           className="pointer-events-none absolute inset-0 h-10 w-62.5 bg-linear-to-r from-primary to-primary-alternative opacity-0 transition-opacity duration-500 group-hover:opacity-100"
